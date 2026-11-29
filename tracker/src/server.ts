@@ -49,6 +49,7 @@ import {
 
 const DEFAULT_PORT = 7070;
 const DEFAULT_HOST = "0.0.0.0";
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
 const DEFAULT_STALE_PEER_MS = 30_000;
 const DEFAULT_RATE_LIMIT_RPS = 100;
 const DEFAULT_RATE_LIMIT_BURST = 200;
@@ -206,7 +207,7 @@ export const parseTrackerConfiguration = (
     parseAllowedOrigin,
   );
   const turn = parseTurnConfiguration(environment);
-  return {
+  const configuration: TrackerConfiguration = {
     port: parseInteger(
       environment.PORT ?? String(DEFAULT_PORT),
       "PORT",
@@ -263,6 +264,20 @@ export const parseTrackerConfiguration = (
     ),
     ...(turn ? { turn } : {}),
   };
+  // Without an API key every caller is treated as an administrator, so refuse
+  // to expose that beyond loopback unless the operator opts in explicitly.
+  if (
+    !configuration.trackerApiKey &&
+    !LOOPBACK_HOSTS.has(configuration.host.toLowerCase()) &&
+    environment.TRACKER_ALLOW_ANONYMOUS_ADMIN !== "true"
+  ) {
+    throw new Error(
+      `TRACKER_API_KEY is required when HOST is not loopback (got '${configuration.host}'). ` +
+        "Set TRACKER_API_KEY, bind HOST=127.0.0.1, or set TRACKER_ALLOW_ANONYMOUS_ADMIN=true " +
+        "to accept that every client gets admin access.",
+    );
+  }
+  return configuration;
 };
 
 /** Point-in-time dashboard statistics sent over SSE. */

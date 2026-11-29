@@ -402,7 +402,8 @@ drop entries below that level.
 | `STALE_PEER_MS` | `30000` | Peer inactivity timeout |
 | `STORE_TYPE` | `sqlite` | Persistence backend: `sqlite` or `memory` |
 | `DB_PATH` | `./data/tracker.db` | SQLite database path |
-| `TRACKER_API_KEY` | unset | Admin credential for broadcast management, monitoring, and metrics |
+| `TRACKER_API_KEY` | unset | Admin credential for broadcast management, monitoring, and metrics. Required unless `HOST` is loopback |
+| `TRACKER_ALLOW_ANONYMOUS_ADMIN` | unset | Set to `true` to run on a non-loopback `HOST` without `TRACKER_API_KEY`; every client then has admin access |
 | `PEER_SESSION_SECRET` | random per process | HMAC secret of at least 32 bytes; set explicitly in deployments |
 | `PEER_SESSION_TTL_MS` | `3600000` | Peer session lifetime |
 | `RATE_LIMIT_RPS` | `100` | Sustained requests per second per client |

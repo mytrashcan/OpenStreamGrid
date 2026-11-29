@@ -56,8 +56,11 @@ services:
       PORT: "7070"
       STORE_TYPE: memory
       STALE_PEER_MS: "30000"
+      # Demo only: no API key, so every client is an administrator. The port is
+      # published on loopback so that access stays on this machine.
+      TRACKER_ALLOW_ANONYMOUS_ADMIN: "true"
     ports:
-      - "7070:7070"
+      - "127.0.0.1:7070:7070"
     healthcheck:
       test:
         - CMD
