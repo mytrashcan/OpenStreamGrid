@@ -8,6 +8,7 @@ import WebSocket, { type RawData } from "ws";
 import {
   createConfiguredStore,
   createTrackerHandler,
+  isLoopbackAddress,
   parseTrackerConfiguration,
   TrackerMetrics,
   TrackerServer,
@@ -27,21 +28,79 @@ interface SseEvent {
   data: TrackerStatsSnapshot;
 }
 
-test("refuses anonymous admin access on non-loopback hosts", () => {
+test("requires an API key unless anonymous admin is explicitly allowed", () => {
+  // A loopback bind is no exception: a reverse proxy can republish it.
+  for (const environment of [{}, { HOST: "127.0.0.1" }, { HOST: "::1" }]) {
+    assert.throws(() => parseTrackerConfiguration(environment), /TRACKER_API_KEY is required/);
+  }
   assert.throws(
-    () => parseTrackerConfiguration({}),
-    /TRACKER_API_KEY is required when HOST is not loopback/,
-  );
-  assert.throws(
-    () => parseTrackerConfiguration({ HOST: "10.0.0.5", TRACKER_ALLOW_ANONYMOUS_ADMIN: "1" }),
+    () => parseTrackerConfiguration({ HOST: "127.0.0.1", TRACKER_ALLOW_ANONYMOUS_ADMIN: "1" }),
     /TRACKER_API_KEY is required/,
   );
-  assert.equal(parseTrackerConfiguration({ HOST: "127.0.0.1" }).trackerApiKey, undefined);
-  assert.equal(parseTrackerConfiguration({ HOST: "::1" }).host, "::1");
+  assert.throws(
+    () =>
+      parseTrackerConfiguration({
+        HOST: "127.0.0.1",
+        TRACKER_ALLOW_ANONYMOUS_ADMIN: "true",
+        TRUST_PROXY_HOPS: "1",
+      }),
+    /cannot be combined with TRUST_PROXY_HOPS/,
+  );
+  assert.equal(
+    parseTrackerConfiguration({ HOST: "127.0.0.1", TRACKER_ALLOW_ANONYMOUS_ADMIN: "true" })
+      .trackerApiKey,
+    undefined,
+  );
   assert.equal(
     parseTrackerConfiguration({ TRACKER_API_KEY: "test-secret" }).trackerApiKey,
     "test-secret",
   );
+});
+
+test("keeps the public development API key on loopback", () => {
+  const key = "openstreamgrid-local-admin";
+  assert.throws(
+    () => parseTrackerConfiguration({ TRACKER_API_KEY: key }),
+    /public development key, which must stay on loopback \(got '0\.0\.0\.0'\)/,
+  );
+  assert.throws(
+    () =>
+      parseTrackerConfiguration({
+        TRACKER_API_KEY: key,
+        TRACKER_PUBLISHED_BIND: "0.0.0.0",
+      }),
+    /public development key/,
+  );
+  // docker-compose.yml: 0.0.0.0 inside the container, published on host loopback.
+  assert.equal(
+    parseTrackerConfiguration({ TRACKER_API_KEY: key, TRACKER_PUBLISHED_BIND: "127.0.0.1" })
+      .trackerApiKey,
+    key,
+  );
+  assert.equal(
+    parseTrackerConfiguration({ HOST: "127.0.0.1", TRACKER_API_KEY: key }).trackerApiKey,
+    key,
+  );
+});
+
+test("recognises every loopback spelling the OS binds", () => {
+  for (const address of [
+    "127.0.0.1",
+    "127.1",
+    "127.10.20.30",
+    "localhost",
+    "localhost.",
+    "LOCALHOST",
+    "::1",
+    "[::1]",
+    "0:0:0:0:0:0:0:1",
+    "::ffff:127.0.0.1",
+  ]) {
+    assert.equal(isLoopbackAddress(address), true, address);
+  }
+  for (const address of ["0.0.0.0", "::", "10.0.0.5", "128.0.0.1", "::ffff:10.0.0.1", "example.com", "", "["]) {
+    assert.equal(isLoopbackAddress(address), false, address);
+  }
 });
 
 test("validates tracker environment configuration", () => {
@@ -79,7 +138,7 @@ test("validates tracker environment configuration", () => {
     },
   );
   assert.equal(
-    parseTrackerConfiguration({ HOST: "127.0.0.1", TRACKER_NEIGHBOR_VIEW_SIZE: "0" })
+    parseTrackerConfiguration({ TRACKER_API_KEY: "test-secret", TRACKER_NEIGHBOR_VIEW_SIZE: "0" })
       .neighborViewSize,
     0,
   );
@@ -120,7 +179,7 @@ test("validates tracker environment configuration", () => {
     /TRACKER_API_KEY must not be empty/,
   );
   const proxied = parseTrackerConfiguration({
-    HOST: "127.0.0.1",
+    TRACKER_API_KEY: "test-secret",
     TRACKER_WS_MAX_CONNECTIONS_PER_IP: "200",
     TRUST_PROXY_HOPS: "1",
   });
@@ -136,7 +195,7 @@ test("validates tracker environment configuration", () => {
   );
   assert.deepEqual(
     parseTrackerConfiguration({
-      HOST: "127.0.0.1",
+      TRACKER_API_KEY: "test-secret",
       TRACKER_WS_ALLOWED_ORIGINS: " https://Player.Example/ ,, http://localhost:5173, https://cdn.example:443",
     }).wsAllowedOrigins,
     ["https://player.example", "http://localhost:5173", "https://cdn.example"],
@@ -162,7 +221,7 @@ test("validates tracker environment configuration", () => {
   );
   assert.deepEqual(
     parseTrackerConfiguration({
-      HOST: "127.0.0.1",
+      TRACKER_API_KEY: "test-secret",
       TURN_URLS: "turn:turn.example.com:3478?transport=udp, turns:turn.example.com:5349",
       TURN_SHARED_SECRET: "north-shared-secret-01",
     }).turn,
@@ -207,14 +266,14 @@ test("validates tracker environment configuration", () => {
   }
   assert.deepEqual(
     parseTrackerConfiguration({
-      HOST: "127.0.0.1",
+      TRACKER_API_KEY: "test-secret",
       TURN_URLS: "turn:203.0.113.7:3478, turns:[2001:db8::1]:5349?transport=tcp, turn:turn.example.com",
       TURN_SHARED_SECRET: "north-shared-secret-01",
     }).turn?.urls,
     ["turn:203.0.113.7:3478", "turns:[2001:db8::1]:5349?transport=tcp", "turn:turn.example.com"],
   );
   assert.equal(
-    parseTrackerConfiguration({ HOST: "127.0.0.1", TURN_SHARED_SECRET: "  " }).turn,
+    parseTrackerConfiguration({ TRACKER_API_KEY: "test-secret", TURN_SHARED_SECRET: "  " }).turn,
     undefined,
     "a blank TURN_SHARED_SECRET placeholder means TURN is disabled",
   );

@@ -6,9 +6,14 @@ All notable changes to OpenStreamGrid are documented in this file.
 
 ### Security
 
-- The tracker now refuses to start on a non-loopback `HOST` without
-  `TRACKER_API_KEY`, because a missing key made every caller an administrator.
-  Set `TRACKER_ALLOW_ANONYMOUS_ADMIN=true` to keep the old behavior on purpose.
+- The tracker now refuses to start without `TRACKER_API_KEY`, because a
+  missing key made every caller an administrator. This applies on loopback
+  too, since a reverse proxy can republish a loopback-bound tracker. Set
+  `TRACKER_ALLOW_ANONYMOUS_ADMIN=true` to keep the old behavior for local
+  development; it is refused together with `TRUST_PROXY_HOPS`.
+- The repository's demo key `openstreamgrid-local-admin` is accepted only when
+  the tracker is reachable on loopback alone (`HOST`, or
+  `TRACKER_PUBLISHED_BIND`, which `docker-compose.yml` sets from `TRACKER_BIND`).
 - `docker-compose.yml` publishes the tracker on `127.0.0.1` by default
   (`TRACKER_BIND` overrides it), so its public fallback credentials are not
   reachable from other hosts.
