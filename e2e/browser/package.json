@@ -8,10 +8,10 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
-    "@videojs/hlsjs-video": "10.5.0",
-    "@videojs/html": "10.5.0",
+    "@videojs/hlsjs-video": "10.7.0",
+    "@videojs/html": "10.7.0",
     "esbuild": "0.28.2",
     "hls.js": "^1.7.4",
-    "shaka-player": "5.3.5"
+    "shaka-player": "5.3.6"
   }
 }
