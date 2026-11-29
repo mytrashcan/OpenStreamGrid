@@ -4,6 +4,15 @@ All notable changes to OpenStreamGrid are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- The tracker now refuses to start on a non-loopback `HOST` without
+  `TRACKER_API_KEY`, because a missing key made every caller an administrator.
+  Set `TRACKER_ALLOW_ANONYMOUS_ADMIN=true` to keep the old behavior on purpose.
+- `docker-compose.yml` publishes the tracker on `127.0.0.1` by default
+  (`TRACKER_BIND` overrides it), so its public fallback credentials are not
+  reachable from other hosts.
+
 ## [0.7.0] - 2026-10-20
 
 ### Added

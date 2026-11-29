@@ -44,7 +44,9 @@ services:
     volumes:
       - tracker-data:/app/data
     ports:
-      - "7070:7070"
+      # Loopback by default: the fallback credentials above are public, so do not
+      # expose them. Set TRACKER_BIND=0.0.0.0 only together with real secrets.
+      - "${TRACKER_BIND:-127.0.0.1}:7070:7070"
     healthcheck:
       test:
         - CMD

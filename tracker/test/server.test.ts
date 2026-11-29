@@ -27,8 +27,25 @@ interface SseEvent {
   data: TrackerStatsSnapshot;
 }
 
+test("refuses anonymous admin access on non-loopback hosts", () => {
+  assert.throws(
+    () => parseTrackerConfiguration({}),
+    /TRACKER_API_KEY is required when HOST is not loopback/,
+  );
+  assert.throws(
+    () => parseTrackerConfiguration({ HOST: "10.0.0.5", TRACKER_ALLOW_ANONYMOUS_ADMIN: "1" }),
+    /TRACKER_API_KEY is required/,
+  );
+  assert.equal(parseTrackerConfiguration({ HOST: "127.0.0.1" }).trackerApiKey, undefined);
+  assert.equal(parseTrackerConfiguration({ HOST: "::1" }).host, "::1");
+  assert.equal(
+    parseTrackerConfiguration({ TRACKER_API_KEY: "test-secret" }).trackerApiKey,
+    "test-secret",
+  );
+});
+
 test("validates tracker environment configuration", () => {
-  assert.deepEqual(parseTrackerConfiguration({}), {
+  assert.deepEqual(parseTrackerConfiguration({ TRACKER_ALLOW_ANONYMOUS_ADMIN: "true" }), {
     port: 7070,
     host: "0.0.0.0",
     peerSessionTtlMs: 3_600_000,
@@ -62,7 +79,8 @@ test("validates tracker environment configuration", () => {
     },
   );
   assert.equal(
-    parseTrackerConfiguration({ TRACKER_NEIGHBOR_VIEW_SIZE: "0" }).neighborViewSize,
+    parseTrackerConfiguration({ HOST: "127.0.0.1", TRACKER_NEIGHBOR_VIEW_SIZE: "0" })
+      .neighborViewSize,
     0,
   );
   assert.throws(
@@ -102,6 +120,7 @@ test("validates tracker environment configuration", () => {
     /TRACKER_API_KEY must not be empty/,
   );
   const proxied = parseTrackerConfiguration({
+    HOST: "127.0.0.1",
     TRACKER_WS_MAX_CONNECTIONS_PER_IP: "200",
     TRUST_PROXY_HOPS: "1",
   });
@@ -117,6 +136,7 @@ test("validates tracker environment configuration", () => {
   );
   assert.deepEqual(
     parseTrackerConfiguration({
+      HOST: "127.0.0.1",
       TRACKER_WS_ALLOWED_ORIGINS: " https://Player.Example/ ,, http://localhost:5173, https://cdn.example:443",
     }).wsAllowedOrigins,
     ["https://player.example", "http://localhost:5173", "https://cdn.example"],
@@ -142,6 +162,7 @@ test("validates tracker environment configuration", () => {
   );
   assert.deepEqual(
     parseTrackerConfiguration({
+      HOST: "127.0.0.1",
       TURN_URLS: "turn:turn.example.com:3478?transport=udp, turns:turn.example.com:5349",
       TURN_SHARED_SECRET: "north-shared-secret-01",
     }).turn,
@@ -186,13 +207,14 @@ test("validates tracker environment configuration", () => {
   }
   assert.deepEqual(
     parseTrackerConfiguration({
+      HOST: "127.0.0.1",
       TURN_URLS: "turn:203.0.113.7:3478, turns:[2001:db8::1]:5349?transport=tcp, turn:turn.example.com",
       TURN_SHARED_SECRET: "north-shared-secret-01",
     }).turn?.urls,
     ["turn:203.0.113.7:3478", "turns:[2001:db8::1]:5349?transport=tcp", "turn:turn.example.com"],
   );
   assert.equal(
-    parseTrackerConfiguration({ TURN_SHARED_SECRET: "  " }).turn,
+    parseTrackerConfiguration({ HOST: "127.0.0.1", TURN_SHARED_SECRET: "  " }).turn,
     undefined,
     "a blank TURN_SHARED_SECRET placeholder means TURN is disabled",
   );
