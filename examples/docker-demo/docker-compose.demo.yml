@@ -59,6 +59,9 @@ services:
       # Demo only: no API key, so every client is an administrator. The port is
       # published on loopback so that access stays on this machine.
       TRACKER_ALLOW_ANONYMOUS_ADMIN: "true"
+      # The tracker refuses anonymous admin unless it is published on loopback;
+      # keep this in step with the host side of "ports" below.
+      TRACKER_PUBLISHED_BIND: "127.0.0.1"
     ports:
       - "127.0.0.1:7070:7070"
     healthcheck:

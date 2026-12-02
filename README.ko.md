@@ -393,7 +393,7 @@ WebSocket의 `sessionToken` 쿼리로 사용합니다.
 | `STORE_TYPE` | `sqlite` | 저장소 유형: `sqlite` 또는 `memory` |
 | `DB_PATH` | `./data/tracker.db` | SQLite 데이터베이스 경로 |
 | `TRACKER_API_KEY` | 미설정 | 방송 관리·모니터링용 관리자 키. 필수. 저장소에 공개된 데모 키 `openstreamgrid-local-admin`은 루프백에서만 허용 |
-| `TRACKER_ALLOW_ANONYMOUS_ADMIN` | 미설정 | `true`로 두면 로컬 개발용으로 `TRACKER_API_KEY` 없이 실행. 트래커에 닿는 모든 클라이언트가 관리자 권한을 가짐. `TRUST_PROXY_HOPS`와 함께 쓰면 거부 |
+| `TRACKER_ALLOW_ANONYMOUS_ADMIN` | 미설정 | `true`로 두면 로컬 개발용으로 `TRACKER_API_KEY` 없이 실행. 트래커에 닿는 모든 클라이언트가 관리자 권한을 가짐. 루프백 바인드(`HOST` 또는 `TRACKER_PUBLISHED_BIND`)에서만 허용되며 `TRUST_PROXY_HOPS`와 함께 쓰면 거부 |
 | `TRACKER_PUBLISHED_BIND` | `HOST` | 포트가 `HOST`와 다른 주소로 공개될 때 그 주소 (`docker-compose.yml`이 `TRACKER_BIND`에서 설정) |
 | `PEER_SESSION_SECRET` | 프로세스별 임의 값 | 32바이트 이상의 피어 세션 서명 키 (배포 시 명시 필수) |
 | `PEER_SESSION_TTL_MS` | `3600000` | 피어 세션 수명(ms) |

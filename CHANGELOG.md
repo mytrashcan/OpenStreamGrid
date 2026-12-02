@@ -10,10 +10,13 @@ All notable changes to OpenStreamGrid are documented in this file.
   missing key made every caller an administrator. This applies on loopback
   too, since a reverse proxy can republish a loopback-bound tracker. Set
   `TRACKER_ALLOW_ANONYMOUS_ADMIN=true` to keep the old behavior for local
-  development; it is refused together with `TRUST_PROXY_HOPS`.
-- The repository's demo key `openstreamgrid-local-admin` is accepted only when
-  the tracker is reachable on loopback alone (`HOST`, or
-  `TRACKER_PUBLISHED_BIND`, which `docker-compose.yml` sets from `TRACKER_BIND`).
+  development.
+- Anonymous admin and the repository's published demo keys
+  (`openstreamgrid-local-admin`, `learn-local-admin`) are accepted only when the
+  tracker is reachable on loopback alone: the effective bind (`HOST`, or
+  `TRACKER_PUBLISHED_BIND`, which `docker-compose.yml` sets from `TRACKER_BIND`)
+  must be loopback, and `TRUST_PROXY_HOPS` must be `0`. A test fails if a
+  tracked file publishes a key that is not on that list.
 - `docker-compose.yml` publishes the tracker on `127.0.0.1` by default
   (`TRACKER_BIND` overrides it), so its public fallback credentials are not
   reachable from other hosts.
