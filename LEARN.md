@@ -238,7 +238,7 @@ Verify your tracker before writing any peer:
 ```bash
 npm ci
 npm run build
-node tracker/dist/server.js &
+HOST=127.0.0.1 TRACKER_API_KEY=openstreamgrid-local-admin node tracker/dist/server.js &
 curl -s localhost:7070/health
 curl -s -X POST localhost:7070/api/v1/broadcasts \
   -H "X-API-Key: openstreamgrid-local-admin" \

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { isIPv6 } from "node:net";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import {
@@ -49,7 +50,16 @@ import {
 
 const DEFAULT_PORT = 7070;
 const DEFAULT_HOST = "0.0.0.0";
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
+/**
+ * API keys published in this repository for local demos (docker-compose.yml,
+ * test scripts, docs). `learn-local-admin` appeared in an earlier LEARN.md.
+ * tracker/test/server.test.ts fails if a tracked file publishes a key that is
+ * missing here.
+ */
+export const PUBLIC_DEVELOPMENT_API_KEYS: ReadonlySet<string> = new Set([
+  "openstreamgrid-local-admin",
+  "learn-local-admin",
+]);
 const DEFAULT_STALE_PEER_MS = 30_000;
 const DEFAULT_RATE_LIMIT_RPS = 100;
 const DEFAULT_RATE_LIMIT_BURST = 200;
@@ -96,6 +106,31 @@ export interface TrackerConfiguration {
   /** Neighbor-view subscribers served per event-loop turn of a flush. */
   wsViewersPerFlushTurn?: number;
 }
+
+/**
+ * Whether an address only reaches this machine. Uses WHATWG URL parsing so
+ * every spelling the OS would bind as loopback (`127.1`, `0:0:0:0:0:0:0:1`,
+ * `::ffff:127.0.0.1`, `localhost.`) is recognised, not only the canonical one.
+ */
+export const isLoopbackAddress = (value: string): boolean => {
+  let host = value.trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  if (host.endsWith(".")) host = host.slice(0, -1);
+  if (host === "localhost") return true;
+  let hostname: string;
+  try {
+    hostname = new URL(`http://${isIPv6(host) ? `[${host}]` : host}`).hostname;
+  } catch {
+    return false;
+  }
+  return (
+    /^127\.\d+\.\d+\.\d+$/.test(hostname) ||
+    hostname === "[::1]" ||
+    // IPv4-mapped 127/8 normalises to [::ffff:7fXX:XXXX]; the first group must
+    // be exactly four hex digits so that e.g. ::ffff:7f0:1 (7.240.0.1) is not loopback.
+    /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(hostname)
+  );
+};
 
 const parseInteger = (
   value: string,
@@ -264,20 +299,54 @@ export const parseTrackerConfiguration = (
     ),
     ...(turn ? { turn } : {}),
   };
-  // Without an API key every caller is treated as an administrator, so refuse
-  // to expose that beyond loopback unless the operator opts in explicitly.
-  if (
-    !configuration.trackerApiKey &&
-    !LOOPBACK_HOSTS.has(configuration.host.toLowerCase()) &&
-    environment.TRACKER_ALLOW_ANONYMOUS_ADMIN !== "true"
-  ) {
-    throw new Error(
-      `TRACKER_API_KEY is required when HOST is not loopback (got '${configuration.host}'). ` +
-        "Set TRACKER_API_KEY, bind HOST=127.0.0.1, or set TRACKER_ALLOW_ANONYMOUS_ADMIN=true " +
-        "to accept that every client gets admin access.",
+  // Without an API key every caller is an administrator. The listen address
+  // cannot tell who reaches the tracker (a loopback-bound tracker behind a
+  // reverse proxy is public), so a key is required unless the operator opts in.
+  if (!configuration.trackerApiKey) {
+    if (environment.TRACKER_ALLOW_ANONYMOUS_ADMIN !== "true") {
+      throw new Error(
+        "TRACKER_API_KEY is required. Without it every client that can reach the tracker, " +
+          "including through a reverse proxy, gets admin access; set " +
+          "TRACKER_ALLOW_ANONYMOUS_ADMIN=true only for local development.",
+      );
+    }
+    requireLocalOnlyAdmin(configuration, environment, "TRACKER_ALLOW_ANONYMOUS_ADMIN");
+  } else if (PUBLIC_DEVELOPMENT_API_KEYS.has(configuration.trackerApiKey)) {
+    requireLocalOnlyAdmin(
+      configuration,
+      environment,
+      "TRACKER_API_KEY is the public development key, which",
     );
   }
   return configuration;
+};
+
+/**
+ * The single gate for admin credentials anyone can know: anonymous admin and
+ * the keys published in this repository. Both need a tracker that only this
+ * machine can reach, so the effective bind must be loopback and no reverse
+ * proxy may sit in front of it. Compose runs the tracker on 0.0.0.0 inside the
+ * container and passes the host-side bind through TRACKER_PUBLISHED_BIND.
+ */
+const requireLocalOnlyAdmin = (
+  configuration: TrackerConfiguration,
+  environment: NodeJS.ProcessEnv,
+  subject: string,
+): void => {
+  if (configuration.trustProxyHops > 0) {
+    throw new Error(
+      `${subject} cannot be combined with TRUST_PROXY_HOPS: a tracker behind a reverse proxy ` +
+        "is public and needs a private TRACKER_API_KEY.",
+    );
+  }
+  const reachableAt = environment.TRACKER_PUBLISHED_BIND?.trim() || configuration.host;
+  if (!isLoopbackAddress(reachableAt)) {
+    throw new Error(
+      `${subject} must stay on loopback (got '${reachableAt}'). ` +
+        "Set a private TRACKER_API_KEY before exposing the tracker, or set " +
+        "TRACKER_PUBLISHED_BIND when the port is published on loopback.",
+    );
+  }
 };
 
 /** Point-in-time dashboard statistics sent over SSE. */
