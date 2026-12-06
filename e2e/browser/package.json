@@ -7,9 +7,9 @@
     "build:videojs": "esbuild page/videojs.js --bundle --format=esm --outfile=page/dist/videojs.mjs --log-level=warning"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "@videojs/hlsjs-video": "10.7.0",
-    "@videojs/html": "10.7.0",
+    "@playwright/test": "1.65.2",
+    "@videojs/hlsjs-video": "10.7.1",
+    "@videojs/html": "10.7.1",
     "esbuild": "0.28.2",
     "hls.js": "^1.7.4",
     "shaka-player": "5.3.6"
