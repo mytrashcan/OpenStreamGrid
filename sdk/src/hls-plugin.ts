@@ -22,6 +22,7 @@ import {
   createLogger,
   planSegmentSafely,
   validatePeerHttpBaseUrl,
+  type PeerFetchObservation,
   type SchedulerDecision,
   type SchedulingPeer,
   type SegmentDeadline,
@@ -108,6 +109,17 @@ type SegmentLoadResult =
 
 /** The bytes did not match the published SHA-256 (as opposed to no hash). */
 class SegmentIntegrityError extends Error {}
+
+type PeerFailureReason = "connection" | "timeout" | "integrity" | "http";
+
+class PeerRequestError extends Error {
+  constructor(
+    message: string,
+    readonly reason: Exclude<PeerFailureReason, "integrity">,
+  ) {
+    super(message);
+  }
+}
 
 type HedgedLoadAttempt =
   | { source: SegmentLoadResult["source"]; status: "fulfilled"; result: SegmentLoadResult }
@@ -1144,6 +1156,7 @@ export class OpenStreamGridHlsPlugin {
     segmentUrl: string,
     signal: AbortSignal,
   ): Promise<PeerFetchAttempt> {
+    const startedAt = performance.now();
     try {
       const data = await this.fetchFromPeer(
         candidate,
@@ -1151,11 +1164,31 @@ export class OpenStreamGridHlsPlugin {
         signal,
       );
       await this.verifySegment(segmentName, segmentUrl, data, "peer", signal);
+      this.observePeer({
+        peerId: candidate.peer.id,
+        succeeded: true,
+        latencyMs: performance.now() - startedAt,
+        bytes: data.byteLength,
+      });
       return { index, peerId: candidate.peer.id, data };
     } catch (error) {
       // Attempts cancelled because another peer won or the request ended
       // are not failures; report everything else for diagnosis.
       if (!signal.aborted) {
+        const reason: PeerFailureReason =
+          error instanceof SegmentIntegrityError
+            ? "integrity"
+            : error instanceof PeerRequestError
+              ? error.reason
+              : "connection";
+        this.observePeer({
+          peerId: candidate.peer.id,
+          succeeded: false,
+          latencyMs: performance.now() - startedAt,
+          bytes: 0,
+          failureReason: reason,
+        });
+        this.reportPeerFailure(candidate.peer.id, reason);
         this.emit({
           type: "peer_failed",
           segment: segmentName,
@@ -1186,14 +1219,21 @@ export class OpenStreamGridHlsPlugin {
           peer.uploadBandwidthBps,
         );
       } catch (error) {
-        throw new Error(
-          `WebRTC peer unavailable: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        const message = `WebRTC peer unavailable: ${error instanceof Error ? error.message : String(error)}`;
+        const reason =
+          error instanceof Error && /timed out/i.test(error.message)
+            ? "timeout"
+            : "connection";
+        throw new PeerRequestError(message, reason);
       }
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
 
     const onAbort = () => controller.abort();
     signal.addEventListener("abort", onAbort, { once: true });
@@ -1220,7 +1260,7 @@ export class OpenStreamGridHlsPlugin {
           : {}),
       });
       if (!response.ok) {
-        throw new Error(`Peer returned HTTP ${response.status}`);
+        throw new PeerRequestError(`Peer returned HTTP ${response.status}`, "http");
       }
       const contentLength = Number(response.headers.get("content-length"));
       if (Number.isFinite(contentLength) && contentLength > 16 * 1024 * 1024) {
@@ -1231,6 +1271,14 @@ export class OpenStreamGridHlsPlugin {
         throw new Error("Peer segment exceeds the 16 MiB safety limit");
       }
       return new Uint8Array(buffer);
+    } catch (error) {
+      if (timedOut && !signal.aborted) {
+        throw new PeerRequestError(
+          error instanceof Error ? error.message : "Peer request timed out",
+          "timeout",
+        );
+      }
+      throw error;
     } finally {
       clearTimeout(timeoutId);
       signal.removeEventListener("abort", onAbort);
@@ -1365,8 +1413,12 @@ export class OpenStreamGridHlsPlugin {
       if (!result) throw new Error("P2P probes failed");
       return { ...result, source: "p2p" };
     });
+    const hedgeStart = this.createHedgeStart(
+      hedgeDelayMs,
+      originController.signal,
+    );
     const originAttempt = this.captureHedgedLoad("origin", async () => {
-      await this.waitForHedge(hedgeDelayMs, originController.signal);
+      await hedgeStart.promise;
       return this.fetchVerifiedOrigin(
         segmentName,
         segmentUrl,
@@ -1391,6 +1443,7 @@ export class OpenStreamGridHlsPlugin {
             peerFailed = true;
             this.stats.p2pFailures++;
             this.stats.fallbacks++;
+            hedgeStart.startNow();
           }
           continue;
         }
@@ -1436,19 +1489,59 @@ export class OpenStreamGridHlsPlugin {
     }
   }
 
-  private waitForHedge(delayMs: number, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve, reject) => {
+  private createHedgeStart(
+    delayMs: number,
+    signal: AbortSignal,
+  ): {
+    promise: Promise<void>;
+    startNow(): void;
+  } {
+    let startNow = (): void => {};
+    const promise = new Promise<void>((resolve, reject) => {
+      let finished = false;
       const finish = (callback: () => void): void => {
+        if (finished) return;
+        finished = true;
         clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         callback();
       };
+      const start = (): void => finish(resolve);
       const onAbort = (): void =>
         finish(() => reject(this.abortReason(signal)));
-      const timer = setTimeout(() => finish(resolve), delayMs);
+      const timer = setTimeout(start, delayMs);
+      startNow = start;
       signal.addEventListener("abort", onAbort, { once: true });
       if (signal.aborted) onAbort();
     });
+    return {
+      promise,
+      startNow: () => startNow(),
+    };
+  }
+
+  private observePeer(observation: PeerFetchObservation): void {
+    try {
+      this.scheduler.observePeer?.(observation);
+    } catch (error) {
+      logger.warn("scheduler_observe_failed", {
+        policy: this.scheduler.policyName,
+        peerId: observation.peerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private reportPeerFailure(peerId: string, reason: PeerFailureReason): void {
+    if (!this.registered || !this.peerSessionToken) return;
+    void fetch(
+      `${this.peerCollectionUrl()}/${encodeURIComponent(peerId)}/reports`,
+      {
+        method: "POST",
+        headers: this.trackerHeaders(true),
+        body: JSON.stringify({ reporterId: this.peerId, reason }),
+      },
+    ).catch(() => undefined);
   }
 
   private observeOriginLatency(observedMs: number): void {

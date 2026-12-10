@@ -12,6 +12,7 @@ import {
   parseOriginConfiguration,
   registerBroadcast,
   registerBroadcasts,
+  startBroadcastLeaseRefresher,
 } from "../src/server.js";
 import {
   HlsStreamer,
@@ -513,4 +514,61 @@ test("pre-generates sidecars for fMP4 segments listed in variant playlists", asy
     `${createHash("sha256").update("media").digest("hex")}  low/e_segment_000001.m4s\n`,
   );
   await assert.rejects(readFile(path.join(directory, "low", "e_init_low.mp4.sha256")));
+});
+
+test("refreshes broadcast leases sequentially with fresh payloads and stops on abort", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const controller = new AbortController();
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let version = 0;
+  const seenLeases: string[] = [];
+
+  const loop = startBroadcastLeaseRefresher({
+    trackerUrl: "http://tracker.example:7070",
+    apiKey: "secret-key",
+    intervalMs: 10,
+    retryMs: 5,
+    signal: controller.signal,
+    createRegistrations: () => {
+      version += 1;
+      return [
+        {
+          id: "live",
+          playlistUrl: "http://origin.example:8080/hls/live/stream.m3u8",
+          metadata: { leaseExpiresAt: `lease-${version}` },
+        },
+      ];
+    },
+    fetchImpl: async (_input, init) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        const body = JSON.parse(String(init?.body)) as {
+          metadata?: { leaseExpiresAt?: string };
+        };
+        seenLeases.push(body.metadata?.leaseExpiresAt ?? "");
+        // Take longer than intervalMs to ensure the next tick does not overlap.
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (seenLeases.length === 1) {
+          return new Response(null, { status: 503 });
+        }
+        if (seenLeases.length >= 3) {
+          controller.abort();
+        }
+        return new Response("{}", { status: 200 });
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+
+  const keepAlive = setInterval(() => {}, 1_000);
+  try {
+    await loop;
+  } finally {
+    clearInterval(keepAlive);
+  }
+  assert.equal(maxInFlight, 1);
+  assert.deepEqual(seenLeases, ["lease-1", "lease-2", "lease-3"]);
 });

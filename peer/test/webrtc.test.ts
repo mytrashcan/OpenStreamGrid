@@ -355,3 +355,74 @@ test("applies tracker-issued ICE servers to new WebRTC connections", () => {
     [{ urls: "stun:stun.example.com:3478" }],
   ]);
 });
+
+test("subscribes WebRTC signaling sockets with signaling_only feature", async () => {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const subscribes: Record<string, unknown>[] = [];
+  server.on("connection", (socket) => {
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString()) as Record<string, unknown>;
+      if (message.type === "subscribe") subscribes.push(message);
+    });
+  });
+  const transport = new WebRtcTransport({ iceServers: [] });
+  try {
+    await transport.start({
+      signalUrl: `ws://127.0.0.1:${port}`,
+      peerId: "peer-a",
+      broadcastId: "live",
+      sessionToken: "session-1",
+    });
+    await waitFor(() => subscribes.length === 1);
+    assert.deepEqual(subscribes[0], {
+      type: "subscribe",
+      broadcastId: "live",
+      peerId: "peer-a",
+      features: ["inventory_batch", "neighbor_view", "signaling_only"],
+    });
+  } finally {
+    await transport.stop();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("propagates refreshed session tokens after TransportManager startup and skips HTTP on abort or webrtc://", async () => {
+  const seenTokens: string[] = [];
+  class TokenAwareTransport extends StubTransport {
+    setSessionToken(token: string): void {
+      seenTokens.push(token);
+    }
+  }
+  const webRtc = new TokenAwareTransport("webrtc", new Error("webrtc failed"));
+  const http = new StubTransport("http", Buffer.from("from-http"));
+  const manager = new TransportManager({
+    webRtcTransport: webRtc,
+    httpTransport: http,
+  });
+
+  manager.setSessionToken("token-1");
+  await manager.start();
+  manager.setSessionToken("token-2");
+  assert.deepEqual(seenTokens, ["token-1", "token-2"]);
+
+  const aborted = new AbortController();
+  aborted.abort(new Error("cancelled"));
+  await assert.rejects(
+    manager.fetchSegment("segment.ts", "http://peer-a:9090", aborted.signal),
+    /webrtc failed/,
+  );
+  assert.equal(http.requests, 0);
+
+  await assert.rejects(
+    manager.fetchSegment("segment.ts", "webrtc://browser-peer"),
+    /webrtc failed/,
+  );
+  assert.equal(http.requests, 0);
+
+  await manager.stop();
+});

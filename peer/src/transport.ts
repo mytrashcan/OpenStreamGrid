@@ -61,4 +61,10 @@ export interface TransportAdapter {
    * credentials). Transports without ICE ignore it.
    */
   setIssuedIceServers?(servers: RTCIceServer[]): void;
+
+  /**
+   * Updates the tracker peer session token used for signaling reconnects after
+   * a session refresh. Transports without tracker signaling ignore it.
+   */
+  setSessionToken?(sessionToken: string): void;
 }

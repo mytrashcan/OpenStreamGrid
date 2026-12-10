@@ -20,6 +20,38 @@ All notable changes to OpenStreamGrid are documented in this file.
 - `docker-compose.yml` publishes the tracker on `127.0.0.1` by default
   (`TRACKER_BIND` overrides it), so its public fallback credentials are not
   reachable from other hosts.
+- The peer upload server now compares `Authorization` tokens in constant time
+  (`timingSafeEqual`).
+
+### Fixed
+
+- Additive REST segment reports (`POST /api/v1/broadcasts/:id/peers/:peerId/segments`
+  without `replace: true`) no longer broadcast `replace: true` to WebSocket
+  subscribers, keeping subscriber inventories consistent with the tracker store.
+- Origin broadcast lease refreshes now run sequentially with freshly computed
+  `leaseExpiresAt` values instead of spawning overlapping `setInterval` retry
+  loops that could overwrite a newer lease with a stale timestamp.
+- Node peers now propagate refreshed peer session tokens to `TransportManager`
+  and `WebRtcTransport`, and skip HTTP fallback when a request is already
+  aborted or targets a `webrtc://` peer.
+- Both Node peers and the browser SDK now resync their full cached segment
+  inventory (`replace: true`) after a tracker WebSocket reconnect.
+- The browser SDK now starts the origin fetch immediately in `hedged-origin`
+  mode when P2P probes fail before `hedgeDelayMs`, forwards peer fetch outcomes
+  to `scheduler.observePeer`, and reports peer failures (including integrity
+  failures) to the tracker when registered.
+- Tracker WebSocket session-expiry timers now clamp delays to the 32-bit timer
+  limit so long `PEER_SESSION_TTL_MS` values cannot overflow and close sockets
+  immediately.
+
+### Performance
+
+- Tracker WebRTC signaling (`webrtc_offer` / `webrtc_answer`) now relays via an
+  O(1) per-peer socket index instead of scanning every broadcast subscriber.
+- Added the `signaling_only` WebSocket subscribe feature (`WS_FEATURE_SIGNALING_ONLY`)
+  and `openstreamgrid_ws_subscribers{mode="signaling_only"}` metric; Node peer
+  WebRTC signaling sockets negotiate it so they no longer receive O(N²)
+  immediate inventory fan-out.
 
 ## [0.7.0] - 2026-10-20
 

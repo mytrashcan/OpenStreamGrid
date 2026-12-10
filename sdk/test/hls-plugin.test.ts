@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import type {
+  PeerFetchObservation,
   SegmentScheduler,
   SegmentSchedulingPlan,
 } from "@openstreamgrid/common";
@@ -974,4 +975,144 @@ test("a stalled hash sidecar cannot hold the peer phase past the deadline", asyn
   assert.deepEqual(result.data, segmentData);
   assert.equal(stalledSidecarAborted, true);
   assert.equal(plugin.stats.originRequests, 1);
+});
+
+test("starts origin immediately in hedgedLoad when P2P fails before hedgeDelayMs", async (context) => {
+  context.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.host === "peer-a.example:9090") return new Response(null, { status: 503 });
+    if (url.pathname.endsWith(".sha256")) return new Response(`${digest}  segment.ts\n`);
+    return new Response(segmentData);
+  });
+  const plugin = new OpenStreamGridHlsPlugin({
+    trackerUrl: "ws://tracker.example/ws",
+    broadcastId: "live",
+    originBaseUrl: "https://origin.example/hls",
+    scheduler: new DeadlineAwareScheduler({
+      maximumPeerProbeWindowMs: 10_000,
+      maximumHedgeDelayMs: 5_000,
+      originLatencyEstimator: { estimateMs: 100 },
+    }),
+  });
+  context.mock.method(plugin.wsClient, "getPeersWithSegment", () => [
+    peer("http://peer-a.example:9090"),
+  ]);
+
+  const startedAt = performance.now();
+  const result = await plugin.loadSegment(
+    "segment.ts",
+    "https://origin.example/hls/low/segment.ts",
+    new AbortController().signal,
+    { kind: "player-derived", slackMs: 6_000 },
+  );
+  const elapsedMs = performance.now() - startedAt;
+
+  assert.deepEqual(result.data, segmentData);
+  assert.ok(elapsedMs < 1_000, `expected immediate origin fallback, took ${elapsedMs} ms`);
+  assert.equal(plugin.stats.originRequests, 1);
+});
+
+test("forwards peer observations to the scheduler and reports failures when registered", async (context) => {
+  const observations: PeerFetchObservation[] = [];
+  const failureReports: Array<{ url: string; auth: string | null; body: unknown }> = [];
+  const customScheduler: SegmentScheduler = {
+    policyName: "observer",
+    planSegment(schedulingContext): SegmentSchedulingPlan {
+      const peerId = schedulingContext.candidates[0]?.id;
+      return peerId
+        ? {
+            policy: "observer",
+            mode: "single-peer",
+            peerIds: [peerId],
+            rankedPeers: [{ peerId, rank: 1, reasons: ["trusted"] }],
+            reason: "parallel_peer_probe",
+          }
+        : {
+            policy: "observer",
+            mode: "origin",
+            peerIds: [],
+            rankedPeers: [],
+            reason: "no_candidates",
+          };
+    },
+    observePeer(observation) {
+      observations.push(observation);
+    },
+  };
+
+  let peerMode: "ok" | "http" | "corrupt" = "ok";
+  context.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/reports")) {
+      failureReports.push({
+        url,
+        auth: new Headers(init?.headers).get("Authorization"),
+        body: JSON.parse(String(init?.body)),
+      });
+      return new Response("{}", { status: 200 });
+    }
+    if (url.endsWith(".sha256")) {
+      return new Response(`${digest}  segment.ts\n`);
+    }
+    if (new URL(url).host === "peer-a.example:9090") {
+      if (peerMode === "http") return new Response(null, { status: 503 });
+      if (peerMode === "corrupt") return new Response(new TextEncoder().encode("corrupt-bytes"));
+      return new Response(segmentData);
+    }
+    return new Response(segmentData);
+  });
+
+  const plugin = new OpenStreamGridHlsPlugin({
+    trackerUrl: "ws://tracker.example/ws",
+    broadcastId: "live",
+    peerId: "browser-self",
+    originBaseUrl: "https://origin.example/hls",
+    scheduler: customScheduler,
+  });
+  // Simulate an active registered browser session.
+  (plugin as unknown as { registered: boolean; peerSessionToken: string }).registered = true;
+  (plugin as unknown as { registered: boolean; peerSessionToken: string }).peerSessionToken =
+    "browser-session-token";
+  context.mock.method(plugin.wsClient, "getPeersWithSegment", () => [
+    peer("http://peer-a.example:9090"),
+  ]);
+
+  await plugin.loadSegment(
+    "seg-ok.ts",
+    "https://origin.example/hls/low/seg-ok.ts",
+    new AbortController().signal,
+  );
+  peerMode = "http";
+  await plugin.loadSegment(
+    "seg-http.ts",
+    "https://origin.example/hls/low/seg-http.ts",
+    new AbortController().signal,
+  );
+  peerMode = "corrupt";
+  await plugin.loadSegment(
+    "seg-corrupt.ts",
+    "https://origin.example/hls/low/seg-corrupt.ts",
+    new AbortController().signal,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(observations.length, 3);
+  assert.equal(observations[0]?.succeeded, true);
+  assert.equal(observations[0]?.bytes, segmentData.byteLength);
+  assert.equal(observations[1]?.succeeded, false);
+  assert.equal(observations[1]?.failureReason, "http");
+  assert.equal(observations[2]?.succeeded, false);
+  assert.equal(observations[2]?.failureReason, "integrity");
+  assert.deepEqual(failureReports, [
+    {
+      url: "http://tracker.example/api/v1/broadcasts/live/peers/peer-a/reports",
+      auth: "Bearer browser-session-token",
+      body: { reporterId: "browser-self", reason: "http" },
+    },
+    {
+      url: "http://tracker.example/api/v1/broadcasts/live/peers/peer-a/reports",
+      auth: "Bearer browser-session-token",
+      body: { reporterId: "browser-self", reason: "integrity" },
+    },
+  ]);
 });

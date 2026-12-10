@@ -6,6 +6,7 @@ import {
   parsePeerTrafficStats,
   WS_FEATURE_INVENTORY_BATCH,
   WS_FEATURE_NEIGHBOR_VIEW,
+  WS_FEATURE_SIGNALING_ONLY,
   type Peer,
   type PeerHeartbeat,
   type SegmentInventoryUpdate,
@@ -29,6 +30,8 @@ interface Subscription {
   inventoryBatch: boolean;
   /** The client negotiated `neighbor_view` and the tracker has it enabled. */
   neighborView: boolean;
+  /** The client negotiated `signaling_only` and receives only WebRTC signals. */
+  signalingOnly: boolean;
 }
 
 interface BroadcastSubscribers {
@@ -38,6 +41,10 @@ interface BroadcastSubscribers {
   batched: Set<WebSocket>;
   /** Batched subscribers limited to their peer's neighbor view, by peer ID. */
   viewers: Map<string, Set<WebSocket>>;
+  /** Subscribers that receive only WebRTC offer/answer signaling messages. */
+  signalingOnly: Set<WebSocket>;
+  /** All subscribed sockets for this broadcast indexed by peer ID for O(1) signaling relay. */
+  byPeerId: Map<string, Set<WebSocket>>;
 }
 
 const EMPTY_SUBSCRIPTION: Subscription = {
@@ -45,6 +52,7 @@ const EMPTY_SUBSCRIPTION: Subscription = {
   peerId: "",
   inventoryBatch: false,
   neighborView: false,
+  signalingOnly: false,
 };
 
 /** Net inventory change for one peer since the last batch flush. */
@@ -82,6 +90,7 @@ const INVALID_MESSAGE_CLOSE_CODE = 1_008;
 const BROADCAST_REMOVED_CLOSE_CODE = 4_004;
 const UNSUPPORTED_DATA_CLOSE_CODE = 1_003;
 const MAX_CLOSE_REASON_LENGTH = 120;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const logger = createLogger("tracker");
 
 /** Optional tracker lifecycle callbacks for downstream event consumers. */
@@ -90,7 +99,12 @@ export interface TrackerEvents {
   broadcastRemoved?(broadcastId: string): void;
   peerJoined?(broadcastId: string, peer: Peer): void;
   peerLeft?(broadcastId: string, peerId: string): void;
-  segmentsAvailable?(broadcastId: string, peerId: string, segments: string[]): void;
+  segmentsAvailable?(
+    broadcastId: string,
+    peerId: string,
+    segments: string[],
+    replace?: boolean,
+  ): void;
   statsUpdated?(broadcastId: string, peerId: string): void;
   peerListChanged?(broadcastId: string): void;
 }
@@ -179,7 +193,12 @@ export interface TrackerWebSocketOptions {
 
 /** WebSocket fan-out counters exported as Prometheus metrics. */
 export interface TrackerWebSocketStats {
-  subscribers: { immediate: number; batched: number; neighborView: number };
+  subscribers: {
+    immediate: number;
+    batched: number;
+    neighborView: number;
+    signalingOnly: number;
+  };
   messagesSent: number;
   bytesSent: number;
   /** Upgrades refused for a disallowed Origin, a bad session, or the per-IP limit. */
@@ -305,6 +324,7 @@ export class TrackerWebSocketHub implements TrackerEvents {
       broadcastId,
       peerId,
       segments,
+      replace,
     );
   }
 
@@ -345,11 +365,12 @@ export class TrackerWebSocketHub implements TrackerEvents {
 
   /** Subscribers by delivery mode, and messages and bytes sent so far. */
   webSocketStats(): TrackerWebSocketStats {
-    const subscribers = { immediate: 0, batched: 0, neighborView: 0 };
+    const subscribers = { immediate: 0, batched: 0, neighborView: 0, signalingOnly: 0 };
     for (const broadcast of this.subscribersByBroadcast.values()) {
       subscribers.immediate += broadcast.immediate.size;
       subscribers.batched += broadcast.batched.size;
       for (const sockets of broadcast.viewers.values()) subscribers.neighborView += sockets.size;
+      subscribers.signalingOnly += broadcast.signalingOnly.size;
     }
     return {
       subscribers,
@@ -432,14 +453,26 @@ export class TrackerWebSocketHub implements TrackerEvents {
       this.sessions.set(webSocket, claims);
       this.connectionIps.set(webSocket, clientIp);
       this.webSocketServer.emit("connection", webSocket, request);
-      const expiryTimer = setTimeout(
-        () => webSocket.close(4_001, "Peer session expired"),
-        Math.max(1, claims.expiresAt - Date.now()),
-      );
-      expiryTimer.unref();
-      this.sessionExpiryTimers.set(webSocket, expiryTimer);
+      this.scheduleSessionExpiry(webSocket, claims.expiresAt);
     });
   };
+
+  private scheduleSessionExpiry(webSocket: WebSocket, expiresAt: number): void {
+    const existing = this.sessionExpiryTimers.get(webSocket);
+    if (existing) clearTimeout(existing);
+    const remainingMs = Math.max(1, expiresAt - Date.now());
+    const delayMs = Math.min(MAX_TIMER_DELAY_MS, remainingMs);
+    const expiryTimer = setTimeout(() => {
+      if (!this.sessions.has(webSocket)) return;
+      if (expiresAt - Date.now() > 0) {
+        this.scheduleSessionExpiry(webSocket, expiresAt);
+        return;
+      }
+      webSocket.close(4_001, "Peer session expired");
+    }, delayMs);
+    expiryTimer.unref();
+    this.sessionExpiryTimers.set(webSocket, expiryTimer);
+  }
 
   private isOriginAllowed(origin: string | undefined): boolean {
     const allowed = this.options.allowedOrigins ?? [];
@@ -479,6 +512,18 @@ export class TrackerWebSocketHub implements TrackerEvents {
         ) {
           throw new Error("'features' must be an array of strings");
         }
+        const signalingOnly =
+          Array.isArray(features) && features.includes(WS_FEATURE_SIGNALING_ONLY);
+        if (signalingOnly) {
+          this.setSubscription(socket, {
+            broadcastId,
+            peerId,
+            inventoryBatch: false,
+            neighborView: false,
+            signalingOnly: true,
+          });
+          return;
+        }
         const inventoryBatch =
           Array.isArray(features) && features.includes(WS_FEATURE_INVENTORY_BATCH);
         const neighborView =
@@ -497,7 +542,13 @@ export class TrackerWebSocketHub implements TrackerEvents {
             views.fill(broadcastId, peerId),
             (id) => this.store.getPeer(broadcastId, id),
           );
-          this.setSubscription(socket, { broadcastId, peerId, inventoryBatch, neighborView });
+          this.setSubscription(socket, {
+            broadcastId,
+            peerId,
+            inventoryBatch,
+            neighborView,
+            signalingOnly: false,
+          });
           const listed = [peerId, ...(views.view(broadcastId, peerId) ?? [])];
           this.send(socket, {
             type: "peer_list",
@@ -507,7 +558,13 @@ export class TrackerWebSocketHub implements TrackerEvents {
           return;
         }
         const peers = this.store.listPeers(broadcastId);
-        this.setSubscription(socket, { broadcastId, peerId, inventoryBatch, neighborView });
+        this.setSubscription(socket, {
+          broadcastId,
+          peerId,
+          inventoryBatch,
+          neighborView,
+          signalingOnly: false,
+        });
         this.send(socket, { type: "peer_list", broadcastId, peers });
         return;
       }
@@ -619,10 +676,12 @@ export class TrackerWebSocketHub implements TrackerEvents {
   }
 
   private relayWebRtcSignal(message: WebRtcSignalMessage): void {
-    for (const socket of this.subscribersOf(message.broadcastId)) {
-      if (this.subscriptions.get(socket)?.peerId === message.targetPeerId) {
-        this.send(socket, message);
-      }
+    const targets = this.subscribersByBroadcast
+      .get(message.broadcastId)
+      ?.byPeerId.get(message.targetPeerId);
+    if (!targets) return;
+    for (const socket of targets) {
+      this.send(socket, message);
     }
   }
 
@@ -631,8 +690,24 @@ export class TrackerWebSocketHub implements TrackerEvents {
     this.subscriptions.set(socket, subscription);
     let subscribers = this.subscribersByBroadcast.get(subscription.broadcastId);
     if (!subscribers) {
-      subscribers = { immediate: new Set(), batched: new Set(), viewers: new Map() };
+      subscribers = {
+        immediate: new Set(),
+        batched: new Set(),
+        viewers: new Map(),
+        signalingOnly: new Set(),
+        byPeerId: new Map(),
+      };
       this.subscribersByBroadcast.set(subscription.broadcastId, subscribers);
+    }
+    let peerSockets = subscribers.byPeerId.get(subscription.peerId);
+    if (!peerSockets) {
+      peerSockets = new Set();
+      subscribers.byPeerId.set(subscription.peerId, peerSockets);
+    }
+    peerSockets.add(socket);
+    if (subscription.signalingOnly) {
+      subscribers.signalingOnly.add(socket);
+      return;
     }
     if (subscription.neighborView) {
       let sockets = subscribers.viewers.get(subscription.peerId);
@@ -653,13 +728,18 @@ export class TrackerWebSocketHub implements TrackerEvents {
     if (!subscribers) return;
     subscribers.immediate.delete(socket);
     subscribers.batched.delete(socket);
+    subscribers.signalingOnly.delete(socket);
     const viewerSockets = subscribers.viewers.get(subscription.peerId);
     viewerSockets?.delete(socket);
     if (viewerSockets?.size === 0) subscribers.viewers.delete(subscription.peerId);
+    const peerSockets = subscribers.byPeerId.get(subscription.peerId);
+    peerSockets?.delete(socket);
+    if (peerSockets?.size === 0) subscribers.byPeerId.delete(subscription.peerId);
     if (
       subscribers.immediate.size === 0 &&
       subscribers.batched.size === 0 &&
-      subscribers.viewers.size === 0
+      subscribers.viewers.size === 0 &&
+      subscribers.signalingOnly.size === 0
     ) {
       this.subscribersByBroadcast.delete(subscription.broadcastId);
     }
@@ -671,6 +751,7 @@ export class TrackerWebSocketHub implements TrackerEvents {
     yield* subscribers.immediate;
     yield* subscribers.batched;
     for (const sockets of subscribers.viewers.values()) yield* sockets;
+    yield* subscribers.signalingOnly;
   }
 
   /**

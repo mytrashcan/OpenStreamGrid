@@ -266,6 +266,7 @@ export class WsTrackerClient {
   /** Track known peers. */
   private readonly peers = new Map<string, PeerInfo>();
   private readonly lastReportedSegments = new Set<string>();
+  private needsInventorySync = false;
 
   constructor(private readonly options: WsClientOptions) {
     if (
@@ -336,6 +337,7 @@ export class WsTrackerClient {
     this.started = false;
     this.peers.clear();
     this.lastReportedSegments.clear();
+    this.needsInventorySync = false;
     if (this.reportTimer) clearInterval(this.reportTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reportTimer = null;
@@ -376,6 +378,19 @@ export class WsTrackerClient {
   reportSegments(): void {
     if (!this.reportPeerState) return;
     const segments = new Set(this.options.getSegments?.() ?? []);
+    if (this.needsInventorySync) {
+      if (!this.send({
+        type: "report_segments",
+        broadcastId: this.options.broadcastId,
+        peerId: this.options.peerId,
+        segments: [...segments],
+        replace: true,
+      })) return;
+      this.needsInventorySync = false;
+      this.lastReportedSegments.clear();
+      for (const segment of segments) this.lastReportedSegments.add(segment);
+      return;
+    }
     const added = [...segments].filter(
       (segment) => !this.lastReportedSegments.has(segment),
     );
@@ -465,6 +480,8 @@ export class WsTrackerClient {
       if (this.ws !== ws) return;
       this.ws = null;
       this.peers.clear();
+      this.lastReportedSegments.clear();
+      this.needsInventorySync = true;
       callSafely("onDisconnected", () => this.options.onDisconnected?.());
       if (this.started) this.scheduleReconnect();
     };

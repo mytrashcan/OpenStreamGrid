@@ -295,3 +295,63 @@ test("reconnects with backoff and resets it after a peer list", async (context) 
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(sockets.length, 5);
 });
+
+test("resyncs full segment inventory with replace after WebSocket reconnect", async () => {
+  const sockets: FakeWebSocket[] = [];
+  const client = new WsTrackerClient({
+    trackerUrl: "ws://tracker.example/ws",
+    broadcastId: "live",
+    peerId: "browser-viewer",
+    getSegments: () => ["hls/low/seg-1.ts", "hls/low/seg-2.ts"],
+    reportIntervalMs: 1_000,
+    reconnectInitialMs: 5,
+    reconnectMaxMs: 20,
+    webSocketFactory: () => {
+      const socket = new FakeWebSocket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  client.setSessionToken("test-session");
+
+  const started = client.start();
+  const first = sockets[0];
+  assert.ok(first);
+  first.open();
+  await started;
+  const firstReports = first.sent
+    .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+    .filter((message) => message.type === "report_segments");
+  assert.deepEqual(firstReports, [
+    {
+      type: "report_segments",
+      broadcastId: "live",
+      peerId: "browser-viewer",
+      added: ["hls/low/seg-1.ts", "hls/low/seg-2.ts"],
+      removed: [],
+    },
+  ]);
+
+  first.onclose?.();
+  const deadline = Date.now() + 1_000;
+  while (sockets.length < 2) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for reconnect socket");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const second = sockets[1];
+  assert.ok(second);
+  second.open();
+  const secondReports = second.sent
+    .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+    .filter((message) => message.type === "report_segments");
+  assert.deepEqual(secondReports, [
+    {
+      type: "report_segments",
+      broadcastId: "live",
+      peerId: "browser-viewer",
+      segments: ["hls/low/seg-1.ts", "hls/low/seg-2.ts"],
+      replace: true,
+    },
+  ]);
+  client.stop();
+});

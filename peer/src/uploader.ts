@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import {
   createServer,
   type IncomingMessage,
@@ -11,6 +12,16 @@ import { BandwidthLimiter } from "./bandwidth-limiter.js";
 const logger = createLogger("peer");
 /** How long an upload may wait for the client to read before it is dropped. */
 const DEFAULT_STALL_TIMEOUT_MS = 10_000;
+
+const tokensMatch = (expected: string, provided: string | undefined): boolean => {
+  if (typeof provided !== "string") return false;
+  const expectedBytes = Buffer.from(expected, "utf8");
+  const providedBytes = Buffer.from(provided, "utf8");
+  return (
+    expectedBytes.length === providedBytes.length &&
+    timingSafeEqual(expectedBytes, providedBytes)
+  );
+};
 
 interface UploadServerOptions {
   cache: SegmentCache;
@@ -126,7 +137,7 @@ export class UploadServer {
       }
       if (this.options.authorizationToken) {
         const expected = `Bearer ${this.options.authorizationToken}`;
-        if (request.headers.authorization !== expected) {
+        if (!tokensMatch(expected, request.headers.authorization)) {
           this.sendJson(response, 401, { error: "Invalid peer upload token" });
           return;
         }

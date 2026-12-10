@@ -335,3 +335,85 @@ test("leaves peers on another rendition out of peer lists", async () => {
     });
   }
 });
+
+test("resyncs full segment inventory with replace on WebSocket reconnect", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const reports: WsClientMessage[] = [];
+  let connections = 0;
+  server.on("connection", (socket) => {
+    connections += 1;
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString()) as WsClientMessage;
+      if (message.type === "report_segments") reports.push(message);
+    });
+  });
+  const client = new TrackerClient({
+    trackerUrl: `http://127.0.0.1:${port}`,
+    broadcastId: "live",
+    peerId: "peer-a",
+    initialSessionToken: "test-peer-session",
+    heartbeat: () => ({}),
+    stats,
+    segments: () => ["seg-1.ts", "seg-2.ts"],
+    reportIntervalMs: 1_000,
+    reconnectInitialMs: 5,
+    reconnectMaxMs: 20,
+  });
+
+  try {
+    await client.start();
+    await waitFor(() => reports.length >= 1);
+    assert.deepEqual(reports[0], {
+      type: "report_segments",
+      broadcastId: "live",
+      peerId: "peer-a",
+      added: ["seg-1.ts", "seg-2.ts"],
+      removed: [],
+    });
+
+    for (const socket of server.clients) socket.terminate();
+    await waitFor(() => connections === 2 && reports.length >= 2);
+    assert.deepEqual(reports[1], {
+      type: "report_segments",
+      broadcastId: "live",
+      peerId: "peer-a",
+      segments: ["seg-1.ts", "seg-2.ts"],
+      replace: true,
+    });
+  } finally {
+    client.stop();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("notifies onSessionToken on join", async () => {
+  const tokens: string[] = [];
+  const client = new TrackerClient({
+    trackerUrl: "https://tracker.example",
+    broadcastId: "live",
+    peerId: "peer-a",
+    heartbeat: () => ({}),
+    stats,
+    segments: () => [],
+    onSessionToken: (token) => tokens.push(token),
+    fetchImpl: async (_input, init = {}) => {
+      if (init.method === "DELETE") return new Response(null, { status: 204 });
+      return Response.json({
+        peer: remotePeer,
+        sessionToken: "fresh-session-token",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      });
+    },
+  });
+
+  await client.join({ id: "peer-a", address: "http://peer-a:9090" });
+  await client.leave();
+
+  assert.deepEqual(tokens, ["fresh-session-token"]);
+});
