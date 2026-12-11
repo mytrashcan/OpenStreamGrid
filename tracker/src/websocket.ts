@@ -3,6 +3,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import {
   createLogger,
+  MAX_WEB_SOCKET_PAYLOAD_BYTES,
   parsePeerTrafficStats,
   WS_FEATURE_INVENTORY_BATCH,
   WS_FEATURE_NEIGHBOR_VIEW,
@@ -82,7 +83,6 @@ const MAX_UPDATES_PER_BATCH = 256;
 const VIEWERS_PER_FLUSH_TURN = 256;
 const MAX_SUBSCRIBE_FEATURES = 16;
 const MAX_BUFFERED_WEB_SOCKET_BYTES = 1024 * 1024;
-const MAX_WEB_SOCKET_PAYLOAD_BYTES = 64 * 1024;
 const MESSAGE_RATE_PER_SECOND = 20;
 const MESSAGE_BURST = 40;
 const MAX_CONNECTIONS_PER_IP = 20;

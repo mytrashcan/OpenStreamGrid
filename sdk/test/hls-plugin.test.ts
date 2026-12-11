@@ -1040,7 +1040,7 @@ test("forwards peer observations to the scheduler and reports failures when regi
     },
   };
 
-  let peerMode: "ok" | "http" | "corrupt" = "ok";
+  let peerMode: "ok" | "http" | "corrupt" | "missing-hash" | "invalid-hash" = "ok";
   context.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/reports")) {
@@ -1052,6 +1052,8 @@ test("forwards peer observations to the scheduler and reports failures when regi
       return new Response("{}", { status: 200 });
     }
     if (url.endsWith(".sha256")) {
+      if (peerMode === "missing-hash") return new Response(null, { status: 404 });
+      if (peerMode === "invalid-hash") return new Response("invalid");
       return new Response(`${digest}  segment.ts\n`);
     }
     if (new URL(url).host === "peer-a.example:9090") {
@@ -1094,6 +1096,15 @@ test("forwards peer observations to the scheduler and reports failures when regi
     "https://origin.example/hls/low/seg-corrupt.ts",
     new AbortController().signal,
   );
+  for (const mode of ["missing-hash", "invalid-hash"] as const) {
+    peerMode = mode;
+    const result = await plugin.loadSegment(
+      mode + ".ts",
+      "https://origin.example/hls/low/" + mode + ".ts",
+      new AbortController().signal,
+    );
+    assert.deepEqual(result.data, segmentData);
+  }
   await new Promise((resolve) => setTimeout(resolve, 10));
 
   assert.equal(observations.length, 3);

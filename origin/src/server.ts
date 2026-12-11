@@ -703,7 +703,7 @@ export const startBroadcastLeaseRefresher = async ({
     if (signal.aborted) return;
     try {
       const registrations = createRegistrations();
-      await Promise.all(
+      const results = await Promise.allSettled(
         registrations.map(async (registration) => {
           const timeoutSignal = AbortSignal.timeout(requestTimeoutMs);
           const requestSignal = AbortSignal.any([signal, timeoutSignal]);
@@ -731,11 +731,18 @@ export const startBroadcastLeaseRefresher = async ({
           }
         }),
       );
+      if (signal.aborted) return;
       nextDelayMs = intervalMs;
+      for (const result of results) {
+        if (result.status === "fulfilled") continue;
+        logger.error("broadcast_lease_refresh_failed", result.reason);
+        if (!(result.reason instanceof PermanentRegistrationError)) {
+          nextDelayMs = Math.min(intervalMs, retryMs);
+        }
+      }
     } catch (error) {
       if (signal.aborted) return;
       logger.error("broadcast_lease_refresh_failed", error);
-      if (error instanceof PermanentRegistrationError) return;
       nextDelayMs = Math.min(intervalMs, retryMs);
     }
   }

@@ -6,6 +6,7 @@ import {
   validatePeerHttpBaseUrl,
   renditionDirectory,
   jitteredDelay,
+  SegmentInventoryReporter,
   createLogger,
   parsePeerTrafficStats,
   isMediaSegmentFileName,
@@ -185,4 +186,24 @@ test("drops log entries below LOG_LEVEL", (context) => {
   delete process.env.LOG_LEVEL;
   logAll();
   assert.deepEqual(levels(), ["info", "warn", "error"]);
+});
+
+test("resumes bounded inventory reports after a failed reconnect send", () => {
+  const reporter = new SegmentInventoryReporter();
+  const ids = new Set(Array.from({ length: 513 }, (_, i) => String(i)));
+  for (let i = 0; i < 150; i++) ids.add("界".repeat(300) + i);
+  const received: string[] = [];
+  reporter.reset(true);
+  reporter.report("live", "p", ids, () => false);
+  for (let tick = 0; tick < 5; tick++) {
+    reporter.report("live", "p", ids, (message) => {
+      assert.ok(Buffer.byteLength(JSON.stringify(message)) <= 64 * 1024);
+      assert.equal(Boolean(message.replace), tick === 0);
+      const batch = message.segments ?? message.added ?? [];
+      assert.ok(batch.length <= 512);
+      received.push(...batch);
+      return true;
+    });
+  }
+  assert.deepEqual(received, [...ids]);
 });

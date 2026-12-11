@@ -5,15 +5,15 @@
  * whichever interface (REST or WebSocket) the report arrives on.
  */
 
-export const MAX_SEGMENTS_PER_REPORT = 512;
-export const MAX_SEGMENT_ID_LENGTH = 512;
-/**
- * Sustained segment-ID characters a peer may report per second, with bursts
- * large enough to re-report a full inventory after reconnecting. Clients
- * report a few IDs per segment, far below this.
- */
-export const INVENTORY_CHARACTERS_PER_SECOND = 16 * 1024;
-export const INVENTORY_BURST_CHARACTERS = 256 * 1024;
+import {
+  MAX_SEGMENTS_PER_REPORT,
+  MAX_SEGMENT_ID_LENGTH,
+  INVENTORY_CHARACTERS_PER_SECOND,
+  INVENTORY_BURST_CHARACTERS,
+} from "@openstreamgrid/common";
+
+export { MAX_SEGMENTS_PER_REPORT, MAX_SEGMENT_ID_LENGTH, INVENTORY_CHARACTERS_PER_SECOND, INVENTORY_BURST_CHARACTERS };
+
 /** Buckets idle this long are full again and can be forgotten. */
 const IDLE_BUCKET_MS = Math.ceil(
   (INVENTORY_BURST_CHARACTERS / INVENTORY_CHARACTERS_PER_SECOND) * 1_000,

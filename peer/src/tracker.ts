@@ -1,6 +1,7 @@
 import {
   createLogger,
   jitteredDelay,
+  SegmentInventoryReporter,
   PEER_METADATA_RENDITION,
   WS_FEATURE_INVENTORY_BATCH,
   WS_FEATURE_NEIGHBOR_VIEW,
@@ -285,8 +286,7 @@ export class TrackerClient implements PeerDirectory {
   private readonly startupTimeoutMs: number;
   private readonly requestTimeoutMs: number;
   private readonly peers = new Map<string, Peer>();
-  private readonly lastReportedSegments = new Set<string>();
-  private needsInventorySync = false;
+  private readonly inventory = new SegmentInventoryReporter();
   private socket: WebSocket | undefined;
   private reportTimer: NodeJS.Timeout | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
@@ -412,8 +412,7 @@ export class TrackerClient implements PeerDirectory {
   stop(): void {
     this.started = false;
     this.peers.clear();
-    this.lastReportedSegments.clear();
-    this.needsInventorySync = false;
+    this.inventory.reset(false);
     if (this.reportTimer) clearInterval(this.reportTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.sessionRefreshTimer) clearTimeout(this.sessionRefreshTimer);
@@ -455,36 +454,12 @@ export class TrackerClient implements PeerDirectory {
   }
 
   reportSegments(): void {
-    const current = new Set(this.options.segments());
-    if (this.needsInventorySync) {
-      if (!this.send({
-        type: "report_segments",
-        broadcastId: this.options.broadcastId,
-        peerId: this.options.peerId,
-        segments: [...current],
-        replace: true,
-      })) return;
-      this.needsInventorySync = false;
-      this.lastReportedSegments.clear();
-      for (const segment of current) this.lastReportedSegments.add(segment);
-      return;
-    }
-    const added = [...current].filter(
-      (segment) => !this.lastReportedSegments.has(segment),
+    this.inventory.report(
+      this.options.broadcastId,
+      this.options.peerId,
+      new Set(this.options.segments()),
+      (report) => this.send(report),
     );
-    const removed = [...this.lastReportedSegments].filter(
-      (segment) => !current.has(segment),
-    );
-    if (added.length === 0 && removed.length === 0) return;
-    if (!this.send({
-      type: "report_segments",
-      broadcastId: this.options.broadcastId,
-      peerId: this.options.peerId,
-      added,
-      removed,
-    })) return;
-    this.lastReportedSegments.clear();
-    for (const segment of current) this.lastReportedSegments.add(segment);
   }
 
   async reportFailure(
@@ -537,8 +512,7 @@ export class TrackerClient implements PeerDirectory {
       if (this.socket !== socket) return;
       this.socket = undefined;
       this.peers.clear();
-      this.lastReportedSegments.clear();
-      this.needsInventorySync = true;
+      this.inventory.reset(true);
       if (this.started) this.scheduleReconnect();
     });
   }

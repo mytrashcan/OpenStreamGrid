@@ -529,3 +529,5 @@ export type WsServerMessage =
       peers: Peer[];
     }
   | WebRtcSignalMessage;
+
+export * from "./inventory.js";

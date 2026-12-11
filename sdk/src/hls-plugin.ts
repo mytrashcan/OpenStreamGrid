@@ -1163,7 +1163,13 @@ export class OpenStreamGridHlsPlugin {
         this.peerTimeoutMs,
         signal,
       );
-      await this.verifySegment(segmentName, segmentUrl, data, "peer", signal);
+      try {
+        await this.verifySegment(segmentName, segmentUrl, data, "peer", signal);
+      } catch (error) {
+        // Only a confirmed mismatch attributes verification failure to this peer.
+        if (error instanceof SegmentIntegrityError) throw error;
+        return { index };
+      }
       this.observePeer({
         peerId: candidate.peer.id,
         succeeded: true,

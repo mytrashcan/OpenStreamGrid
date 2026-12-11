@@ -572,3 +572,37 @@ test("refreshes broadcast leases sequentially with fresh payloads and stops on a
   assert.equal(maxInFlight, 1);
   assert.deepEqual(seenLeases, ["lease-1", "lease-2", "lease-3"]);
 });
+
+test("renews all leases after a rejection and waits for pending registrations", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const controller = new AbortController();
+  const started: string[] = [];
+  let healthyRequests = 0;
+  let overlap = false;
+  const timeout = setTimeout(() => controller.abort(), 2000);
+  try {
+    await startBroadcastLeaseRefresher({
+      trackerUrl: "http://tracker.example",
+      signal: controller.signal,
+      intervalMs: 5,
+      retryMs: 1,
+      createRegistrations: () => ["rejected", "healthy"].map((id) => ({
+        id, playlistUrl: "http://origin.example/" + id + ".m3u8",
+      })),
+      fetchImpl: async (_url, init) => {
+        const { id } = JSON.parse(String(init?.body)) as { id: string };
+        started.push(id);
+        if (id === "rejected") return new Response(null, { status: 401 });
+        if (++healthyRequests > 1) overlap = true;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        healthyRequests--;
+        if (started.length >= 4) controller.abort();
+        return new Response(null);
+      },
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+  assert.deepEqual(started, ["rejected", "healthy", "rejected", "healthy"]);
+  assert.equal(overlap, false);
+});
