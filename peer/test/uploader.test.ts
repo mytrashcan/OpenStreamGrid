@@ -20,6 +20,7 @@ const startServer = async (
     maxUploadSpeedBps?: number;
     stallTimeoutMs?: number;
     cacheBytes?: number;
+    authorizationToken?: string;
   } = {},
 ): Promise<RunningServer> => {
   const cache = new SegmentCache(options.cacheBytes ?? 1_000_000);
@@ -31,6 +32,9 @@ const startServer = async (
     maxUploadSpeedBps: options.maxUploadSpeedBps ?? 8_000_000,
     ...(options.ready ? { ready: options.ready } : {}),
     ...(options.stallTimeoutMs ? { stallTimeoutMs: options.stallTimeoutMs } : {}),
+    ...(options.authorizationToken
+      ? { authorizationToken: options.authorizationToken }
+      : {}),
   });
   context.after(() => server.stop());
   const port = await server.start(0, "127.0.0.1");
@@ -201,4 +205,25 @@ test("rejects a non-positive upload stall timeout", () => {
       }),
     /stall timeout must be positive/,
   );
+});
+
+test("enforces peer upload authorization tokens with constant-time comparison", async (context) => {
+  const { baseUrl, cache } = await startServer(context, {
+    authorizationToken: "secret-upload-token",
+  });
+  cache.set("segment.ts", Buffer.from("protected-data"));
+
+  for (const header of [undefined, "Bearer short", "Bearer secret-upload-tokeX"]) {
+    const response = await fetch(`${baseUrl}/segments/segment.ts`, {
+      ...(header ? { headers: { Authorization: header } } : {}),
+    });
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { error: "Invalid peer upload token" });
+  }
+
+  const authorized = await fetch(`${baseUrl}/segments/segment.ts`, {
+    headers: { Authorization: "Bearer secret-upload-token" },
+  });
+  assert.equal(authorized.status, 200);
+  assert.equal(await authorized.text(), "protected-data");
 });

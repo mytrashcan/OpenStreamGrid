@@ -791,6 +791,7 @@ export class TrackerMetrics {
         `openstreamgrid_ws_subscribers{mode="immediate"} ${webSocket.subscribers.immediate}`,
         `openstreamgrid_ws_subscribers{mode="batched"} ${webSocket.subscribers.batched}`,
         `openstreamgrid_ws_subscribers{mode="neighbor_view"} ${webSocket.subscribers.neighborView}`,
+        `openstreamgrid_ws_subscribers{mode="signaling_only"} ${webSocket.subscribers.signalingOnly}`,
       );
     }
 
@@ -1297,7 +1298,12 @@ export const createTrackerHandler = (
             report.replace,
           );
           sendJson(response, 200, peer);
-          events.segmentsAvailable?.(broadcastId, peerId, report.segments);
+          events.segmentsAvailable?.(
+            broadcastId,
+            peerId,
+            report.segments,
+            report.replace === true,
+          );
           return;
         }
         if (action === "heartbeat" && method === "PUT") {
@@ -1579,8 +1585,8 @@ export class TrackerServer {
         webSockets?.peerJoined(broadcastId, peer),
       peerLeft: (broadcastId, peerId) =>
         webSockets?.peerLeft(broadcastId, peerId),
-      segmentsAvailable: (broadcastId, peerId, segments) =>
-        webSockets?.segmentsAvailable(broadcastId, peerId, segments, true),
+      segmentsAvailable: (broadcastId, peerId, segments, replace = false) =>
+        webSockets?.segmentsAvailable(broadcastId, peerId, segments, replace),
       statsUpdated: (broadcastId, peerId) => {
         metrics.synchronizeTraffic(store);
         webSockets?.statsUpdated(broadcastId, peerId);

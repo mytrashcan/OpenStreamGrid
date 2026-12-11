@@ -1150,7 +1150,6 @@ test("pushes peer and segment updates to WebSocket subscribers", async () => {
       broadcastId: "live",
       peerId: "peer-a",
       segments: ["segment_1.ts"],
-      replace: true,
     });
   } finally {
     socket?.close();
@@ -1277,7 +1276,7 @@ test("batches inventory updates for subscribers that negotiate inventory_batch",
         authorization: `Bearer ${tokens.get("peer-b") ?? ""}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ segments: ["r1.ts", "r2.ts"] }),
+      body: JSON.stringify({ segments: ["r1.ts", "r2.ts"], replace: true }),
     });
     assert.equal(replaced.status, 200);
     const nextBatch = waitForMessage(
@@ -2362,5 +2361,234 @@ test("bounds peer IDs and addresses on join", async () => {
     const response = await join(id, address);
     assert.equal(response.status, 400, error);
     assert.deepEqual(response.json, { error });
+  }
+});
+
+test("preserves existing inventory on additive REST segment reports over WebSocket", async () => {
+  const server = new TrackerServer(() => new TrackerStore(), 30_000, {
+    rateLimitRps: 100,
+    rateLimitBurst: 200,
+    maxPeersPerBroadcast: 500,
+    wsInventoryBatchMs: 25,
+  });
+  const port = await server.start(0, "127.0.0.1");
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const sockets: WebSocket[] = [];
+  try {
+    await fetch(`${baseUrl}/api/v1/broadcasts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: "live", playlistUrl: "http://origin/live.m3u8" }),
+    });
+    const tokens = new Map<string, string>();
+    for (const id of ["peer-a", "peer-b", "peer-c"]) {
+      const join = await fetch(`${baseUrl}/api/v1/broadcasts/live/peers`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, address: `http://${id}:9090` }),
+      });
+      tokens.set(id, (await join.json() as { sessionToken: string }).sessionToken);
+    }
+    const connect = async (id: string, features?: string[]): Promise<WebSocket> => {
+      const socket = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?sessionToken=${encodeURIComponent(tokens.get(id) ?? "")}`,
+      );
+      sockets.push(socket);
+      await new Promise<void>((resolve) => socket.once("open", resolve));
+      const peerList = waitForMessage(socket, (message) => message.type === "peer_list");
+      socket.send(
+        JSON.stringify({
+          type: "subscribe",
+          broadcastId: "live",
+          peerId: id,
+          ...(features ? { features } : {}),
+        }),
+      );
+      await peerList;
+      return socket;
+    };
+    const immediate = await connect("peer-a");
+    const batched = await connect("peer-c", ["inventory_batch"]);
+
+    const firstImmediate = waitForMessage(
+      immediate,
+      (message) => message.type === "segment_available" && message.peerId === "peer-b",
+    );
+    const firstBatch = waitForMessage(
+      batched,
+      (message) => message.type === "segment_inventory_batch",
+    );
+    const report1 = await fetch(`${baseUrl}/api/v1/broadcasts/live/peers/peer-b/segments`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${tokens.get("peer-b") ?? ""}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ segments: ["s1.ts"] }),
+    });
+    assert.equal(report1.status, 200);
+    assert.deepEqual(await firstImmediate, {
+      type: "segment_available",
+      broadcastId: "live",
+      peerId: "peer-b",
+      segments: ["s1.ts"],
+    });
+    assert.deepEqual(await firstBatch, {
+      type: "segment_inventory_batch",
+      broadcastId: "live",
+      updates: [{ peerId: "peer-b", added: ["s1.ts"], removed: [] }],
+    });
+
+    const secondImmediate = waitForMessage(
+      immediate,
+      (message) => message.type === "segment_available" && message.peerId === "peer-b",
+    );
+    const secondBatch = waitForMessage(
+      batched,
+      (message) => message.type === "segment_inventory_batch",
+    );
+    const report2 = await fetch(`${baseUrl}/api/v1/broadcasts/live/peers/peer-b/segments`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${tokens.get("peer-b") ?? ""}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ segments: ["s2.ts"] }),
+    });
+    assert.equal(report2.status, 200);
+    assert.deepEqual(server.store.getPeer("live", "peer-b")?.segments, ["s1.ts", "s2.ts"]);
+    assert.deepEqual(await secondImmediate, {
+      type: "segment_available",
+      broadcastId: "live",
+      peerId: "peer-b",
+      segments: ["s2.ts"],
+    });
+    assert.deepEqual(await secondBatch, {
+      type: "segment_inventory_batch",
+      broadcastId: "live",
+      updates: [{ peerId: "peer-b", added: ["s2.ts"], removed: [] }],
+    });
+  } finally {
+    for (const socket of sockets) socket.close();
+    await server.stop();
+  }
+});
+
+test("delivers only WebRTC signals to signaling_only subscribers", async () => {
+  const server = new TrackerServer(() => new TrackerStore(), 30_000, {
+    rateLimitRps: 100,
+    rateLimitBurst: 200,
+    maxPeersPerBroadcast: 500,
+    wsInventoryBatchMs: 20,
+  });
+  const port = await server.start(0, "127.0.0.1");
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const sockets: WebSocket[] = [];
+  try {
+    await fetch(`${baseUrl}/api/v1/broadcasts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: "live", playlistUrl: "http://origin/live.m3u8" }),
+    });
+    const tokens = new Map<string, string>();
+    for (const id of ["peer-a", "peer-b"]) {
+      const join = await fetch(`${baseUrl}/api/v1/broadcasts/live/peers`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, address: `http://${id}:9090` }),
+      });
+      tokens.set(id, (await join.json() as { sessionToken: string }).sessionToken);
+    }
+
+    const receivedB: WsServerMessage[] = [];
+    const socketB = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?sessionToken=${encodeURIComponent(tokens.get("peer-b") ?? "")}`,
+    );
+    sockets.push(socketB);
+    socketB.on("message", (data: RawData) => {
+      receivedB.push(JSON.parse(data.toString()) as WsServerMessage);
+    });
+    await new Promise<void>((resolve) => socketB.once("open", resolve));
+    socketB.send(
+      JSON.stringify({
+        type: "subscribe",
+        broadcastId: "live",
+        peerId: "peer-b",
+        features: ["inventory_batch", "neighbor_view", "signaling_only"],
+      }),
+    );
+
+    const socketA = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?sessionToken=${encodeURIComponent(tokens.get("peer-a") ?? "")}`,
+    );
+    sockets.push(socketA);
+    await new Promise<void>((resolve) => socketA.once("open", resolve));
+    const peerListA = waitForMessage(socketA, (message) => message.type === "peer_list");
+    socketA.send(
+      JSON.stringify({
+        type: "subscribe",
+        broadcastId: "live",
+        peerId: "peer-a",
+        features: ["inventory_batch", "neighbor_view"],
+      }),
+    );
+    await peerListA;
+
+    // Trigger peer join and inventory update: signaling_only must ignore both.
+    await fetch(`${baseUrl}/api/v1/broadcasts/live/peers`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: "peer-c", address: "http://peer-c:9090" }),
+    });
+    socketA.send(
+      JSON.stringify({
+        type: "report_segments",
+        broadcastId: "live",
+        peerId: "peer-a",
+        added: ["s1.ts"],
+        removed: [],
+      }),
+    );
+
+    // Relay a WebRTC offer from peer-a to peer-b and verify only the offer arrives.
+    const offerReceived = waitForMessage(socketB, (message) => message.type === "webrtc_offer");
+    socketA.send(
+      JSON.stringify({
+        type: "webrtc_offer",
+        broadcastId: "live",
+        peerId: "peer-a",
+        targetPeerId: "peer-b",
+        requestId: "req-1",
+        sdp: "v=0",
+      }),
+    );
+    assert.deepEqual(await offerReceived, {
+      type: "webrtc_offer",
+      broadcastId: "live",
+      peerId: "peer-a",
+      targetPeerId: "peer-b",
+      requestId: "req-1",
+      sdp: "v=0",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.deepEqual(
+      receivedB.map((message) => message.type),
+      ["webrtc_offer"],
+    );
+
+    const metrics = await (await fetch(`${baseUrl}/metrics`)).text();
+    assert.match(metrics, /openstreamgrid_ws_subscribers\{mode="signaling_only"\} 1\n/);
+    assert.match(metrics, /openstreamgrid_ws_subscribers\{mode="immediate"\} 0\n/);
+
+    // Deleting the broadcast must also close signaling_only subscribers.
+    const closedB = new Promise<number>((resolve) =>
+      socketB.once("close", (code) => resolve(code)),
+    );
+    const deleted = await fetch(`${baseUrl}/api/v1/broadcasts/live`, { method: "DELETE" });
+    assert.equal(deleted.status, 204);
+    assert.equal(await closedB, 4_004);
+  } finally {
+    for (const socket of sockets) socket.close();
+    await server.stop();
   }
 });

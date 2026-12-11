@@ -7,6 +7,7 @@
 import {
   createLogger,
   jitteredDelay,
+  SegmentInventoryReporter,
   WS_FEATURE_INVENTORY_BATCH,
   WS_FEATURE_NEIGHBOR_VIEW,
 } from "@openstreamgrid/common";
@@ -265,7 +266,7 @@ export class WsTrackerClient {
   private sessionToken: string | undefined;
   /** Track known peers. */
   private readonly peers = new Map<string, PeerInfo>();
-  private readonly lastReportedSegments = new Set<string>();
+  private readonly inventory = new SegmentInventoryReporter();
 
   constructor(private readonly options: WsClientOptions) {
     if (
@@ -335,7 +336,7 @@ export class WsTrackerClient {
   stop(): void {
     this.started = false;
     this.peers.clear();
-    this.lastReportedSegments.clear();
+    this.inventory.reset(false);
     if (this.reportTimer) clearInterval(this.reportTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reportTimer = null;
@@ -375,23 +376,12 @@ export class WsTrackerClient {
   /** Send a report_segments message immediately. */
   reportSegments(): void {
     if (!this.reportPeerState) return;
-    const segments = new Set(this.options.getSegments?.() ?? []);
-    const added = [...segments].filter(
-      (segment) => !this.lastReportedSegments.has(segment),
+    this.inventory.report(
+      this.options.broadcastId,
+      this.options.peerId,
+      new Set(this.options.getSegments?.() ?? []),
+      (report) => this.send(report),
     );
-    const removed = [...this.lastReportedSegments].filter(
-      (segment) => !segments.has(segment),
-    );
-    if (added.length === 0 && removed.length === 0) return;
-    if (!this.send({
-      type: "report_segments",
-      broadcastId: this.options.broadcastId,
-      peerId: this.options.peerId,
-      added,
-      removed,
-    })) return;
-    this.lastReportedSegments.clear();
-    for (const segment of segments) this.lastReportedSegments.add(segment);
   }
 
   /** Enables heartbeat, segment, and traffic reports after REST registration. */
@@ -465,6 +455,7 @@ export class WsTrackerClient {
       if (this.ws !== ws) return;
       this.ws = null;
       this.peers.clear();
+      this.inventory.reset(true);
       callSafely("onDisconnected", () => this.options.onDisconnected?.());
       if (this.started) this.scheduleReconnect();
     };

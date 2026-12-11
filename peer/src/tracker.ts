@@ -1,6 +1,7 @@
 import {
   createLogger,
   jitteredDelay,
+  SegmentInventoryReporter,
   PEER_METADATA_RENDITION,
   WS_FEATURE_INVENTORY_BATCH,
   WS_FEATURE_NEIGHBOR_VIEW,
@@ -265,6 +266,8 @@ export interface TrackerClientOptions {
   initialSessionToken?: string;
   /** Receives ICE servers issued with each join or session refresh. */
   onIssuedIceServers?: (servers: RTCIceServer[]) => void;
+  /** Receives the peer session token on each join or session refresh. */
+  onSessionToken?: (sessionToken: string) => void;
   /**
    * This peer's rendition directory. Peers that advertise a different one are
    * left out of peer lists, since their segments can share file names with
@@ -283,7 +286,7 @@ export class TrackerClient implements PeerDirectory {
   private readonly startupTimeoutMs: number;
   private readonly requestTimeoutMs: number;
   private readonly peers = new Map<string, Peer>();
-  private readonly lastReportedSegments = new Set<string>();
+  private readonly inventory = new SegmentInventoryReporter();
   private socket: WebSocket | undefined;
   private reportTimer: NodeJS.Timeout | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
@@ -338,6 +341,7 @@ export class TrackerClient implements PeerDirectory {
       body: JSON.stringify(request),
     }));
     this.sessionToken = session.sessionToken;
+    this.options.onSessionToken?.(session.sessionToken);
     this.options.onIssuedIceServers?.(session.iceServers);
     this.joinRequest = { ...request, ...(request.metadata ? { metadata: { ...request.metadata } } : {}) };
     this.scheduleSessionRefresh(session.expiresAt);
@@ -408,7 +412,7 @@ export class TrackerClient implements PeerDirectory {
   stop(): void {
     this.started = false;
     this.peers.clear();
-    this.lastReportedSegments.clear();
+    this.inventory.reset(false);
     if (this.reportTimer) clearInterval(this.reportTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.sessionRefreshTimer) clearTimeout(this.sessionRefreshTimer);
@@ -450,23 +454,12 @@ export class TrackerClient implements PeerDirectory {
   }
 
   reportSegments(): void {
-    const current = new Set(this.options.segments());
-    const added = [...current].filter(
-      (segment) => !this.lastReportedSegments.has(segment),
+    this.inventory.report(
+      this.options.broadcastId,
+      this.options.peerId,
+      new Set(this.options.segments()),
+      (report) => this.send(report),
     );
-    const removed = [...this.lastReportedSegments].filter(
-      (segment) => !current.has(segment),
-    );
-    if (added.length === 0 && removed.length === 0) return;
-    if (!this.send({
-      type: "report_segments",
-      broadcastId: this.options.broadcastId,
-      peerId: this.options.peerId,
-      added,
-      removed,
-    })) return;
-    this.lastReportedSegments.clear();
-    for (const segment of current) this.lastReportedSegments.add(segment);
   }
 
   async reportFailure(
@@ -519,6 +512,7 @@ export class TrackerClient implements PeerDirectory {
       if (this.socket !== socket) return;
       this.socket = undefined;
       this.peers.clear();
+      this.inventory.reset(true);
       if (this.started) this.scheduleReconnect();
     });
   }

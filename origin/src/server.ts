@@ -35,6 +35,8 @@ const MAX_MULTI_STREAM_COUNT = 5;
 const DEFAULT_HLS_DIRECTORY = "/tmp/openstreamgrid-hls";
 const REGISTER_RETRY_MS = 1_000;
 const REGISTER_MAX_RETRY_MS = 30_000;
+const LEASE_REFRESH_INTERVAL_MS = 30_000;
+const LEASE_REFRESH_RETRY_MS = 5_000;
 const TRACKER_REQUEST_TIMEOUT_MS = 5_000;
 const IMMUTABLE_CACHE_MAX_AGE_SECONDS = 3_600;
 const logger = createLogger("origin");
@@ -62,6 +64,17 @@ interface RegistrationOptions {
 
 interface MultiRegistrationOptions extends Omit<RegistrationOptions, "registration"> {
   registrations: readonly BroadcastRegistration[];
+}
+
+export interface BroadcastLeaseRefresherOptions {
+  trackerUrl: string;
+  apiKey?: string;
+  createRegistrations: () => readonly BroadcastRegistration[];
+  signal: AbortSignal;
+  intervalMs?: number;
+  retryMs?: number;
+  requestTimeoutMs?: number;
+  fetchImpl?: NonNullable<RegistrationOptions["fetchImpl"]>;
 }
 
 export interface OriginConfiguration {
@@ -664,6 +677,77 @@ export const registerBroadcasts = async ({
   );
 };
 
+/**
+ * Sequentially refreshes origin broadcast leases without overlapping requests.
+ * Calls `createRegistrations()` right before each refresh attempt so every
+ * payload carries a fresh `leaseExpiresAt`.
+ */
+export const startBroadcastLeaseRefresher = async ({
+  trackerUrl,
+  apiKey,
+  createRegistrations,
+  signal,
+  intervalMs = LEASE_REFRESH_INTERVAL_MS,
+  retryMs = LEASE_REFRESH_RETRY_MS,
+  requestTimeoutMs = TRACKER_REQUEST_TIMEOUT_MS,
+  fetchImpl = fetch,
+}: BroadcastLeaseRefresherOptions): Promise<void> => {
+  const endpoint = new URL("/api/v1/broadcasts", trackerUrl);
+  let nextDelayMs = intervalMs;
+  while (!signal.aborted) {
+    try {
+      await delay(nextDelayMs, signal);
+    } catch {
+      return;
+    }
+    if (signal.aborted) return;
+    try {
+      const registrations = createRegistrations();
+      const results = await Promise.allSettled(
+        registrations.map(async (registration) => {
+          const timeoutSignal = AbortSignal.timeout(requestTimeoutMs);
+          const requestSignal = AbortSignal.any([signal, timeoutSignal]);
+          const response = await fetchImpl(endpoint, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(apiKey ? { "X-API-Key": apiKey } : {}),
+            },
+            body: JSON.stringify(registration),
+            signal: requestSignal,
+          });
+          if (!response.ok) {
+            if (
+              response.status >= 400 &&
+              response.status < 500 &&
+              response.status !== 408 &&
+              response.status !== 429
+            ) {
+              throw new PermanentRegistrationError(
+                `Tracker rejected broadcast registration with HTTP ${response.status}`,
+              );
+            }
+            throw new Error(`Tracker returned HTTP ${response.status}`);
+          }
+        }),
+      );
+      if (signal.aborted) return;
+      nextDelayMs = intervalMs;
+      for (const result of results) {
+        if (result.status === "fulfilled") continue;
+        logger.error("broadcast_lease_refresh_failed", result.reason);
+        if (!(result.reason instanceof PermanentRegistrationError)) {
+          nextDelayMs = Math.min(intervalMs, retryMs);
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      logger.error("broadcast_lease_refresh_failed", error);
+      nextDelayMs = Math.min(intervalMs, retryMs);
+    }
+  }
+};
+
 /** Releases origin-owned broadcast registrations during graceful shutdown. */
 export const unregisterBroadcasts = async ({
   trackerUrl,
@@ -722,7 +806,6 @@ const run = async (): Promise<void> => {
     partsPerSegment: configuration.partsPerSegment,
   });
   const shutdownController = new AbortController();
-  let registrationRefresh: NodeJS.Timeout | undefined;
   let shuttingDown = false;
   const createRegistrations = (): BroadcastRegistration[] => configuration.streamIds.map((streamId) => ({
     id: streamId,
@@ -746,7 +829,6 @@ const run = async (): Promise<void> => {
     shuttingDown = true;
     logger.info("stopping", { signal });
     shutdownController.abort(new Error(`Received ${signal}`));
-    if (registrationRefresh) clearInterval(registrationRefresh);
     try {
       await unregisterBroadcasts({
         trackerUrl: configuration.trackerUrl,
@@ -778,17 +860,12 @@ const run = async (): Promise<void> => {
     registrations,
     signal: shutdownController.signal,
   });
-  registrationRefresh = setInterval(() => {
-    void registerBroadcasts({
-      trackerUrl: configuration.trackerUrl,
-      ...(configuration.trackerApiKey ? { apiKey: configuration.trackerApiKey } : {}),
-      registrations: createRegistrations(),
-      signal: shutdownController.signal,
-    }).catch((error: unknown) => {
-      if (!shutdownController.signal.aborted) logger.error("broadcast_lease_refresh_failed", error);
-    });
-  }, 30_000);
-  registrationRefresh.unref();
+  void startBroadcastLeaseRefresher({
+    trackerUrl: configuration.trackerUrl,
+    ...(configuration.trackerApiKey ? { apiKey: configuration.trackerApiKey } : {}),
+    createRegistrations,
+    signal: shutdownController.signal,
+  });
   logger.info("started", {
     port: actualPort,
     host: configuration.host,

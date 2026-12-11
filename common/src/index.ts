@@ -438,6 +438,13 @@ export const WS_FEATURE_INVENTORY_BATCH = "inventory_batch";
  */
 export const WS_FEATURE_NEIGHBOR_VIEW = "neighbor_view";
 
+/**
+ * Subscribe feature for sockets that only exchange WebRTC offers and answers
+ * (such as a Node peer's dedicated WebRTC signaling socket): the tracker skips
+ * peer lists and inventory fan-out for these connections.
+ */
+export const WS_FEATURE_SIGNALING_ONLY = "signaling_only";
+
 /** Net change to one peer's segment inventory within a batch. */
 export type SegmentInventoryUpdate =
   | { peerId: string; added: string[]; removed: string[] }
@@ -522,3 +529,5 @@ export type WsServerMessage =
       peers: Peer[];
     }
   | WebRtcSignalMessage;
+
+export * from "./inventory.js";

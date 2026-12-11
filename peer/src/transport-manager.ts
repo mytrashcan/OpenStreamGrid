@@ -113,8 +113,11 @@ export class TransportManager {
   }
 
   setSessionToken(sessionToken: string): void {
-    if (this.started) throw new Error("Cannot change the peer session after transport startup");
+    if (sessionToken.trim() === "") {
+      throw new Error("Peer session token must not be empty");
+    }
     this.transportOptions.sessionToken = sessionToken;
+    this.webRtcTransport.setSessionToken?.(sessionToken);
   }
 
   private async startOnce(): Promise<void> {
@@ -166,8 +169,11 @@ export class TransportManager {
         );
         this.recordSuccess("webrtc");
         return data;
-      } catch {
+      } catch (error) {
         this.recordFailure("webrtc");
+        if (signal?.aborted || peerAddress.startsWith("webrtc:")) {
+          throw error;
+        }
       }
     } else {
       this.recordFailure("webrtc");

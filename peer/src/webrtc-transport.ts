@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import {
   createLogger,
   isMediaSegmentFileName,
+  WS_FEATURE_INVENTORY_BATCH,
+  WS_FEATURE_NEIGHBOR_VIEW,
+  WS_FEATURE_SIGNALING_ONLY,
   type WebRtcSignalMessage,
   type WsClientMessage,
 } from "@openstreamgrid/common";
@@ -205,6 +208,16 @@ export class WebRtcTransport implements TransportAdapter {
     this.activePeerIds.clear();
   }
 
+  /** Updates the tracker session token used by subsequent signaling reconnects. */
+  setSessionToken(sessionToken: string): void {
+    if (sessionToken.trim() === "") {
+      throw new Error("Peer session token must not be empty");
+    }
+    if (this.transportOptions) {
+      this.transportOptions.sessionToken = sessionToken;
+    }
+  }
+
   get peers(): string[] {
     return [...this.activePeerIds];
   }
@@ -362,6 +375,11 @@ export class WebRtcTransport implements TransportAdapter {
             type: "subscribe",
             broadcastId: configuration.broadcastId,
             peerId: configuration.peerId,
+            features: [
+              WS_FEATURE_INVENTORY_BATCH,
+              WS_FEATURE_NEIGHBOR_VIEW,
+              WS_FEATURE_SIGNALING_ONLY,
+            ],
           } satisfies WsClientMessage),
         );
         resolve(socket);

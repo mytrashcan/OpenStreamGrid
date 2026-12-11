@@ -232,8 +232,9 @@ class PeerApplication {
         : {}),
       broadcastId: configuration.broadcastId,
       peerId: configuration.peerId,
-      // Tracker-issued TURN credentials renew with every session refresh.
+      // Tracker-issued TURN credentials and session tokens renew together.
       onIssuedIceServers: (servers) => this.transportManager.setIssuedIceServers(servers),
+      onSessionToken: (token) => this.transportManager.setSessionToken(token),
       heartbeat: () => ({
         uploadBandwidthBps: configuration.maxUploadSpeedBps,
         successRate: this.stats.p2pSuccessRate,
