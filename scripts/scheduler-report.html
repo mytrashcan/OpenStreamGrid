@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scheduler lab · OpenStreamGrid</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142744;--muted:#52647a;--line:#d7dfeb;--blue:#2755df;--green:#008873;--red:#d74326}
+body{margin:0;background:#f3f6fa;color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main,header>div{width:min(1140px,92%);margin:auto}
+header{background:var(--ink);color:white}
+.flex,nav,.controls,.legend,.stats{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.flex{justify-content:space-between}
+header>div{height:64px}
+strong{font-size:18px;letter-spacing:-.6px;display:flex;align-items:center;gap:10px}
+.logo{width:25px;height:25px;background:repeating-linear-gradient(90deg,#5ce0c4 0 7px,transparent 7px 9px);mask:repeating-linear-gradient(0deg,black 0 7px,transparent 7px 9px);transform:skew(-10deg)}
+small,footer,.legend,label{color:var(--muted);font-size:13px}
+header small,.tag{font:600 12px monospace;letter-spacing:1.4px;text-transform:uppercase}
+header small{color:#a9c4e1}
+h1,h2,p{margin:0}
+h1{font-size:clamp(30px,4vw,44px);letter-spacing:-2px;line-height:1.2;margin:5px 0 9px}
+h2{font-size:21px;letter-spacing:-.7px}
+.tag{color:var(--blue)}
+.intro{padding:30px 0 22px}
+#context{font:14px monospace;color:var(--muted);overflow-wrap:anywhere}
+button,select{border:1px solid var(--line);background:white;color:inherit;font:600 14px system-ui;padding:9px 15px;border-radius:8px;cursor:pointer}
+button:hover,select:hover{border-color:var(--blue)}
+button[aria-pressed=true]{background:var(--ink);color:white}
+button:disabled{opacity:.5;cursor:default}
+nav{gap:4px}
+select{margin-left:6px;color:var(--ink)}
+.legend{gap:18px}
+.legend span:before{content:"";display:inline-block;background:var(--blue);width:10px;height:10px;border-radius:2px;margin-right:6px}
+.legend span:nth-child(2):before{background:var(--green)}
+.legend span:last-child:before{background:var(--red)}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:16px 0}
+article,section{background:white;border:1px solid var(--line);border-radius:15px;padding:22px;box-shadow:0 3px 6px #14274406}
+.stats{justify-content:space-between;margin:15px 0 21px}
+.stats b{display:block;font-size:clamp(20px,2.5vw,32px);letter-spacing:-1px;line-height:1.25}
+.stats b:first-line{font-variant-numeric:tabular-nums}
+.stats div:first-child b{color:var(--blue)}
+.grid{display:grid;grid-template-columns:repeat(40,1fr);gap:3px;margin:10px 0}
+.cell{padding:0;border:0;border-radius:2px;aspect-ratio:1;background:var(--blue)}
+.origin{background:var(--green)}
+.late{background:var(--red)}
+.cell:hover,.cell.selected,.cell:focus-visible{outline:2px solid var(--ink);outline-offset:1px;z-index:1}
+section .pair{margin-bottom:0}
+.track{position:relative;background:#edf1f7;height:10px;border-radius:5px;margin:14px 0}
+.track div{height:100%;border-radius:5px}
+.track i{position:absolute;top:-5px;bottom:-5px;border-left:2px dashed var(--ink)}
+.detail{font:13px/1.6 monospace;color:var(--muted);overflow-wrap:anywhere}
+footer{padding:15px 0 25px}
+@media(max-width:850px){.pair{grid-template-columns:1fr}.stats b{font-size:24px}.grid{grid-template-columns:repeat(25,1fr)}}
+@media(max-width:520px){article,section{padding:15px}.stats{gap:4px}.stats b{font-size:20px}small,label,.legend{font-size:12px}.legend{gap:10px}header small{display:none}button,select{padding:8px 10px}.grid{grid-template-columns:repeat(20,1fr)}}
+</style>
+<header><div class="flex"><strong><span class="logo"></span>OpenStreamGrid</strong><small>Scheduler lab &nbsp; / &nbsp; Simulation</small></div></header>
+<main>
+<div class="intro">
+<div class="tag">Deterministic simulation</div>
+<h1>Can the segment arrive on time?</h1>
+<p id="context"></p>
+</div>
+<div class="flex">
+<div class="controls">
+<nav aria-label="Runtime"><button id="Node" aria-pressed="true">Node</button><button id="Browser" aria-pressed="false">Browser</button></nav>
+<label>Deadline<select id="filter"><option value="">All kinds</option></select></label>
+</div>
+<div class="legend"><span>Peer</span><span>Origin</span><span>Missed deadline</span></div>
+</div>
+<div class="pair">
+<article><h2>Legacy</h2><div class="stats"></div><div class="grid" role="group" aria-label="Legacy requests"></div><small></small></article>
+<article><h2>Deadline-aware</h2><div class="stats"></div><div class="grid" role="group" aria-label="Deadline-aware requests"></div><small></small></article>
+</div>
+<section>
+<div class="flex">
+<div aria-live="polite"><div class="tag">Request inspector</div><h2 id="segment"></h2><small id="budget"></small></div>
+<nav aria-label="Requests"><button id="prev" aria-label="Previous request">←</button><button id="next" aria-label="Next request">→</button><button id="diff">Next changed outcome</button></nav>
+</div>
+<div class="pair" id="details"></div>
+</section>
+<footer>Each square represents one request in sequence. Select a square or use the arrow keys to compare policies. The dashed line marks the simulated deadline. Peer wins count requests, not bytes. Timing and peer availability are simulated.</footer>
+</main>
+<script>
+/* SUMMARY */
+const run = /* DATA */;
+const byId = id => document.getElementById(id);
+const filter = byId("filter");
+const grids = [...document.querySelectorAll(".grid")];
+const labels = ["Legacy", "Deadline-aware"];
+let runtime = "Node", pairs, selected = 0;
+for (const kind of new Set(run.Node.map(([row]) => row.deadlineKind))) {
+  filter.add(new Option(kind, kind));
+}
+const color = row => row.deadlineMet ? row.winningSource : "late";
+const changed = ([a,b]) => a.deadlineMet !== b.deadlineMet || a.winningSource !== b.winningSource;
+function inspect(index) {
+  selected = (index + pairs.length) % pairs.length;
+  const pair = pairs[selected];
+  const [first, second] = pair;
+  const deadline = first.deadlineSlackMs;
+  const scale = Math.max(1, deadline, first.completionMs, second.completionMs);
+  byId("segment").textContent = first.segmentId;
+  byId("budget").textContent = first.deadlineKind + " · " + deadline + " ms budget";
+  byId("details").replaceChildren();
+  pair.forEach((row, side) => {
+    const grid = grids[side];
+    const old = grid.querySelector(".selected");
+    if (old) {
+      old.classList.remove("selected");
+      old.tabIndex = -1;
+      old.removeAttribute("aria-current");
+    }
+    const cell = grid.children[selected];
+    cell.classList.add("selected");
+    cell.tabIndex = 0;
+    cell.setAttribute("aria-current","true");
+    const panel = document.createElement("div");
+    panel.innerHTML = '<div class="flex"><b></b><span></span></div><div class="track"><div></div><i></i></div><p class="detail"></p>';
+    panel.querySelector("b").textContent = labels[side] + " · " + row.winningSource;
+    panel.querySelector("span").textContent = row.completionMs + " ms · " + (row.deadlineMet ? "On time" : "Late");
+    const bar = panel.querySelector(".track div");
+    bar.style.width = 100 * row.completionMs / scale + "%";
+    bar.style.background = row.deadlineMet ? (row.winningSource === "peer" ? "var(--blue)" : "var(--green)") : "var(--red)";
+    panel.querySelector("i").style.left = 100 * deadline / scale + "%";
+    panel.querySelector("p").textContent = row.strategy + " / " + row.reason + (row.hedgeStarted ? " / hedge started" : "");
+    byId("details").append(panel);
+  });
+}
+function render() {
+  pairs = run[runtime].filter(([row]) => !filter.value || row.deadlineKind === filter.value);
+  byId("context").textContent = run.name + "  /  " + pairs.length + " requests per policy  /  seed " + run.seed;
+  for (const name of ["Node","Browser"]) byId(name).setAttribute("aria-pressed", name === runtime);
+  grids.forEach((grid, side) => {
+    const rows = pairs.map(pair => pair[side]);
+    const stats = summarize(rows);
+    const metrics = grid.previousElementSibling;
+    metrics.replaceChildren();
+    for (const [label, value] of [["On time",stats.onTime+"%"],["Peer wins",stats.peer+"%"],["P95 · ms",stats.p95.toFixed(1)]]) {
+      const item = document.createElement("div");
+      item.innerHTML = "<small></small><b></b>";
+      item.firstChild.textContent = label;
+      item.lastChild.textContent = value;
+      metrics.append(item);
+    }
+    grid.replaceChildren();
+    rows.forEach((row, index) => {
+      const cell = document.createElement("button");
+      cell.className = "cell " + color(row);
+      cell.tabIndex = -1;
+      cell.title = row.segmentId + " · " + row.winningSource + " · " + row.completionMs + " ms" + (row.deadlineMet ? " · on time" : " · late");
+      cell.setAttribute("aria-label",cell.title);
+      cell.onclick = () => inspect(index);
+      grid.append(cell);
+    });
+    grid.nextElementSibling.textContent = rows.filter(row => !row.deadlineMet).length + " missed deadlines · " + rows.filter(row => row.hedgeStarted).length + " hedges started";
+  });
+  byId("diff").disabled = !pairs.some(changed);
+  const flip = pairs.findIndex(([a,b]) => a.deadlineMet !== b.deadlineMet);
+  inspect(flip >= 0 ? flip : Math.max(0, pairs.findIndex(changed)));
+}
+for (const name of ["Node","Browser"]) byId(name).onclick = () => { runtime = name; render(); };
+filter.onchange = render;
+byId("prev").onclick = () => inspect(selected - 1);
+byId("next").onclick = () => inspect(selected + 1);
+byId("diff").onclick = () => {
+  for (let step = 1; step <= pairs.length; step++) {
+    const index = (selected + step) % pairs.length;
+    if (changed(pairs[index])) return inspect(index);
+  }
+};
+for (const grid of grids) grid.onkeydown = event => {
+  const columns = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+  const step = {ArrowRight:1,ArrowLeft:-1,ArrowUp:-columns,ArrowDown:columns}[event.key];
+  if (!step) return;
+  event.preventDefault();
+  inspect(selected + step);
+  grid.children[selected].focus();
+};
+render();
+</script>
+</html>

@@ -45,6 +45,24 @@ immediately falls back to the origin when P2P cannot meet the playback deadline.
 
 </details>
 
+## What happens when a peer is too slow?
+
+With **500 ms** left for segment 16, the legacy Node scheduler tried a peer
+first and finished via Origin in **779 ms**. The deadline-aware scheduler
+went straight to Origin and finished in **422 ms**.
+
+Across 400 simulated requests, the Node policy change cut missed deadlines
+from **60 to 0**. The trade-off was more reliance on Origin. Peers won
+**63.75%** of requests, down from **77.5%**. These are request counts from
+a fixed-seed experiment. They do not measure production bandwidth savings.
+
+[**Download the interactive report**](benchmarks/scheduler-lab/results/mixed-workload_phase3-mixed-2026_2026-07-26T12-18-08Z/report.html) · [Reproduce the experiment](benchmarks/scheduler-lab/README.md#run)
+
+Open the downloaded HTML locally, switch between Node and Browser, and select
+any square to compare the same request under both policies.
+
+[![Scheduler lab comparing 400 requests and the two decisions for segment 16](docs/images/scheduler-lab.png)](benchmarks/scheduler-lab/results/mixed-workload_phase3-mixed-2026_2026-07-26T12-18-08Z/report.html)
+
 ## Quick Start
 
 With [Docker Compose v2](https://docs.docker.com/compose/) installed, start the

@@ -51,6 +51,23 @@ P2P 전송이 불가능하거나 재생 기한 안에 완료되지 않으면 즉
 
 </details>
 
+## 피어를 기다리면 재생 기한을 넘기는 경우
+
+16번 세그먼트의 전송 기한은 **500ms**였습니다. 기존 Node 스케줄러는 피어를 먼저 시도한 뒤
+Origin에서 받아 **779ms**가 걸렸습니다. 남은 시간을 고려한 스케줄러는 처음부터 Origin에 요청해
+**422ms** 만에 전송을 마쳤습니다.
+
+같은 요청 400건을 두 정책으로 시뮬레이션한 결과, 기한을 넘긴 요청은 **60건에서 0건**으로
+줄었습니다. 그만큼 Origin 의존도는 높아졌습니다. 피어가 전송을 완료한 요청의 비율은
+**77.5%에서 63.75%**로 낮아졌습니다. 고정 시드로 재현한 실험이며 실제 서비스의 대역폭 절감률을 측정한 값은 아닙니다.
+
+[**인터랙티브 리포트 다운로드**](benchmarks/scheduler-lab/results/mixed-workload_phase3-mixed-2026_2026-07-26T12-18-08Z/report.html) · [실험 재현 방법](benchmarks/scheduler-lab/README.md#run)
+
+GitHub에서 HTML 파일을 내려받아 브라우저로 열면 됩니다. Node 또는 Browser를 선택하고
+격자의 칸을 누르면 같은 요청을 두 정책이 어떻게 처리했는지 비교할 수 있습니다.
+
+[![요청 400건의 결과와 16번 세그먼트의 처리 시간을 비교한 화면](docs/images/scheduler-lab.png)](benchmarks/scheduler-lab/results/mixed-workload_phase3-mixed-2026_2026-07-26T12-18-08Z/report.html)
+
 ## 퀵 스타트
 
 [Docker Compose v2](https://docs.docker.com/compose/)가 설치된 환경에서 다음

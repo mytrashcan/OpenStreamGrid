@@ -5,6 +5,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { schedulerReport } from "./scheduler-report.mjs";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -800,6 +801,7 @@ const writeResults = (
     resolve(outputDirectory, "aggregate.json"),
     `${JSON.stringify(aggregate, null, 2)}\n`,
   );
+  writeFileSync(resolve(outputDirectory, "report.html"), schedulerReport(raw));
   writeFileSync(resolve(outputDirectory, "results.csv"), csvFor(records));
   writeFileSync(
     resolve(outputDirectory, "report.md"),
