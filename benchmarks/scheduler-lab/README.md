@@ -19,6 +19,20 @@ capacity claim. Its results show how the policies react to identical synthetic
 requests under controlled assumptions. They do not predict throughput, viewer
 capacity, Internet latency, or CDN savings in a production deployment.
 
+## Explore a run
+
+Download the [mixed-workload HTML report](results/mixed-workload_phase3-mixed-2026_2026-07-26T12-18-08Z/report.html)
+and open it offline. It embeds all four policy traces and requires no server.
+Select a runtime and deadline kind to recompute the metrics for that subset.
+Each grid follows request order. Red marks late arrivals regardless of source.
+Select a square to see the source, strategy, reason and completion time.
+**Next changed outcome** jumps to a request where the winner or deadline
+result differs. Both bars use the same scale for that request.
+
+For the 500 ms example, compare request 16 with the
+[Node deadline-aware scheduler](../../peer/src/deadline-aware-scheduler.ts).
+The scheduler can skip peer attempts when the remaining budget is too short.
+
 ## Run
 
 Build the production packages, then pass one checked-in scenario to the runner:
@@ -51,6 +65,7 @@ Each run writes the following files below
 - `raw.json`: every scheduler decision and simulated completion
 - `aggregate.json`: policy-level and deadline-kind summaries
 - `results.csv`: flat request-level results
+- `report.html`: offline request-by-request comparison
 - `report.md`: human-readable policy comparison
 - `deadline-met-rate.svg`: inline SVG bar chart
 - `winning-source-rate.svg`: inline SVG bar chart
